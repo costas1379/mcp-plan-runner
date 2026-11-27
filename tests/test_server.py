@@ -117,6 +117,9 @@ async def test_stdio_server_stderr_goes_to_log_file(tmp_path):
     from mcp_plan_runner.hub import Hub, load_config
 
     log = tmp_path / "logs" / "echo.log"
+    log.parent.mkdir()
+    log.write_text("old line\n")
+    log.chmod(0o644)  # an existing, too-open log file must be tightened
     script = Path(__file__).with_name("stderr_server.py")
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({"servers": {"echo": {
