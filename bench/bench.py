@@ -23,8 +23,11 @@ def run_once(task: str, model: str, variant: dict, path: Path) -> dict:
     cmd = ["claude", "-p", task, "--model", model, "--output-format", "stream-json", "--verbose",
            "--no-session-persistence", "--tools", "", "--strict-mcp-config",
            "--mcp-config", variant["mcp_config"], "--allowedTools", *variant["allowed"]]
-    with path.open("w") as f:
-        subprocess.run(cmd, stdout=f, stderr=subprocess.DEVNULL, timeout=900, check=False)
+    try:
+        with path.open("w") as f, path.with_suffix(".err").open("w") as err:
+            subprocess.run(cmd, stdout=f, stderr=err, timeout=900, check=False)
+    except (subprocess.TimeoutExpired, OSError) as e:  # one bad run must not stop the benchmark
+        return {"calls": [], "failed_plans": 0, "file": str(path), "crash": type(e).__name__}
     return summarize(path)
 
 
@@ -42,6 +45,7 @@ def _failed_plan(content: object) -> bool:
 
 def summarize(path: Path) -> dict:
     calls, failed_plans, result = [], 0, {}
+    plan_ids: set[str] = set()  # tool_use ids of run_plan calls
     for line in path.read_text().splitlines():
         try:
             e = json.loads(line)
@@ -51,9 +55,12 @@ def summarize(path: Path) -> dict:
             for c in e["message"].get("content", []):
                 if c.get("type") == "tool_use":
                     calls.append(c["name"].split("__")[-1])
+                    if c["name"].endswith("run_plan"):
+                        plan_ids.add(c.get("id"))
         elif e.get("type") == "user" and isinstance(e["message"].get("content"), list):
             for c in e["message"]["content"]:
-                if c.get("type") == "tool_result" and _failed_plan(c.get("content")):
+                if (c.get("type") == "tool_result" and c.get("tool_use_id") in plan_ids
+                        and _failed_plan(c.get("content"))):
                     failed_plans += 1
         elif e.get("type") == "result":
             u = e.get("usage", {})
@@ -73,6 +80,9 @@ def main() -> None:
     args = ap.parse_args()
     spec = json.loads(Path(args.spec).read_text())
     runs = args.runs or spec.get("runs", 3)
+    for name, v in spec["variants"].items():
+        if not v.get("allowed"):
+            ap.error(f"variant {name!r} needs a non-empty 'allowed' list")
     out = Path(args.out) / time.strftime("%Y%m%d-%H%M%S")
     out.mkdir(parents=True)
 
@@ -88,13 +98,23 @@ def main() -> None:
 
     summary = {}
     keys = ("turns", "cost", "seconds", "new_tokens")
+    run_no = lambda r: int(Path(r["file"]).stem.rsplit("-", 1)[1])  # noqa: E731
     for name, rs in results.items():
         print(f"\n== {name} ({len(rs)} runs)")
-        for r in sorted(rs, key=lambda r: r["file"]):
-            print(f"  turns={r.get('turns')} cost={r.get('cost', 0):.3f} s={r.get('seconds', 0):.1f} "
-                  f"new={r.get('new_tokens')} failed_plans={r['failed_plans']} calls={r['calls']}")
-        summary[name] = {k: statistics.mean(r.get(k) or 0 for r in rs) for k in keys}
-        summary[name] |= {f"median_{k}": statistics.median(r.get(k) or 0 for r in rs) for k in keys}
+        for r in sorted(rs, key=run_no):
+            if "turns" not in r:
+                print(f"  run {run_no(r)}: no result ({r.get('crash', 'see .err file')})")
+                continue
+            print(f"  turns={r['turns']} cost={r['cost']:.3f} s={r['seconds']:.1f} new={r['new_tokens']} "
+                  f"failed_plans={r['failed_plans']} error={r['error']} calls={r['calls']}")
+        good = [r for r in rs if "turns" in r and not r.get("error")]
+        if not good:
+            print("  no successful runs")
+            continue
+        summary[name] = {"runs_used": len(good), "runs_left_out": len(rs) - len(good)}
+        summary[name] |= {k: statistics.mean(r[k] for r in good) for k in keys}
+        summary[name] |= {f"median_{k}": statistics.median(r[k] for r in good) for k in keys}
+        print(f"  used {len(good)} of {len(rs)} runs (crashed or errored runs are left out)")
         print("  mean  ", {k: round(summary[name][k], 3) for k in keys})
         print("  median", {k: round(summary[name][f"median_{k}"], 3) for k in keys})
     (out / "summary.json").write_text(json.dumps({"spec": spec, "summary": summary, "runs": results}, indent=2))
