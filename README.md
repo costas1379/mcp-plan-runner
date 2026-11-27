@@ -46,6 +46,27 @@ A branch may go back to an earlier step, for example to poll a status.
 Expressions use [JMESPath](https://jmespath.org). In `args`, `"{{expr}}"` is replaced by the value.
 The full grammar is in the `run_plan` tool description, which the model reads.
 
+## First measurement
+
+Task: "search a mailbox for the last 7 days (at most 10 results), read every thread,
+answer with a table of subject, first sender and message count".
+Claude Code headless (`claude -p`, Sonnet), no built-in tools, 3 runs each.
+A: the mail server's own tools. B: only this proxy in front of the same server.
+
+| Average of 3 runs | A: direct tools | B: plan runner | Change |
+| --- | --- | --- | --- |
+| Model turns | 14.7 | 6.7 | -55% |
+| New input tokens (not from cache) | 58,400 | 27,400 | -53% |
+| Cost (USD) | 0.271 | 0.141 | -48% |
+| Time (s) | 26.6 | 35.0 | +32% |
+
+In the first pair, both answers were identical (same subjects and counts). In the other
+two pairs, both answers had the same number of rows.
+B is slower in this test because the mail server cannot handle parallel calls
+(`max_parallel: 1`), and the model first makes one `call` to see the output shape.
+This is a small sample on one task. We expect a larger saving for jobs with more steps,
+but that is not measured yet.
+
 ## Safety
 
 - A plan may only call tools that are marked read-only (`readOnlyHint`) or match `allow_in_plans`.
