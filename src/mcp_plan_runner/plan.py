@@ -332,7 +332,7 @@ async def run(plan: dict[str, Any], call_tool: CallFn, limits: Limits | None = N
     return _cap(out, lim.max_result_chars)
 
 
-async def _execute(steps: dict[str, Any], sid: str, ctx: dict[str, Any], r: _Run,
+async def _execute(steps: dict[str, Any], sid: str | None, ctx: dict[str, Any], r: _Run,
                    trace: list[dict[str, Any]]) -> Any:
     """Run steps from `sid`. Each step's trace entry goes into `trace`."""
     last: Any = None

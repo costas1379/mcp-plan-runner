@@ -9,9 +9,50 @@ The runner executes it next to the tools and returns only the final value.
 
 It works with any MCP server. The servers need no changes.
 
-## Tools
+## Results
 
-The proxy connects to the servers in its config and exposes three tools:
+On a mail job with about 30 tool calls (read 27 threads in two mailboxes, then build one
+table), Claude Code with the plan runner needed **3 turns instead of 31** and cost
+**84% less** (median 0.105 USD instead of 0.649), with the same answer totals.
+On small jobs the saving is smaller. Details and all rounds: [docs/benchmarks.md](docs/benchmarks.md).
+
+## Quick start
+
+```bash
+git clone https://github.com/costas1379/mcp-plan-runner
+cd mcp-plan-runner
+uv sync
+cp config.example.json config.json   # edit: your servers and allow list
+uv run mcp-plan-runner config.json   # runs the proxy on stdio
+```
+
+Add it to an MCP client, for example Claude Code:
+
+```bash
+claude mcp add plan-runner -- uv run --directory /abs/path/to/mcp-plan-runner mcp-plan-runner /abs/path/to/config.json
+```
+
+## Configuration
+
+```json
+{
+  "servers": {
+    "mail": {"command": "uv", "args": ["run", "mail-mcp"], "env": {"TOKEN_FILE": "/path"},
+             "cwd": "/path", "max_parallel": 1, "log": "/path/logs/mail.log"},
+    "docs": {"url": "https://example.com/mcp"}
+  },
+  "allow_in_plans": ["mail.search", "mail.get_thread"]
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `servers.<name>` | A stdio server (`command`, `args`, `env`, `cwd`) or an HTTP server (`url`). The name may not contain `.`. |
+| `max_parallel` | Calls in flight to this server (default 4). Use `1` for servers that cannot handle parallel calls. |
+| `log` | Stdio only: append the server's stderr to this file (mode 0600). A relative path starts from the folder the proxy runs in. |
+| `allow_in_plans` | Tools (exact names or `fnmatch` patterns) that may run in a plan although they are not marked read-only. |
+
+## Tools
 
 | Tool | Purpose |
 | --- | --- |
@@ -28,7 +69,7 @@ Tool names are `server.tool`, for example `mail.search`.
   "find": {"call": "mail.search", "args": {"q": "invoice"},
            "next": [{"if": "length(find.messages) == `0`", "goto": "none"}, {"else": "read"}]},
   "read": {"for_each": "find.messages", "as": "m", "call": "mail.get_thread",
-           "args": {"id": "{{m.thread_id}}"}, "parallel": 4, "next": "out"},
+           "args": {"id": "{{m.thread_id}}"}, "parallel": 4, "retry": 2, "next": "out"},
   "out":  {"return": "read[].{subject: subject, from: from}"},
   "none": {"return": "'no invoices'"}}}
 ```
@@ -40,85 +81,15 @@ Step kinds:
   With `"do": {"start", "steps"}` instead of `call`, it runs a small sub-plan for each item (at most 2 levels deep).
 - `paginate`: calls a tool again with the cursor from the last page until there is no cursor. Gives one list.
 - `return`: ends the plan with a value.
-- `retry` (optional on `call`, `for_each` and `paginate`, 0 to 5): tries a failed tool call again after 1 s, 2 s, 4 s ... Each try counts as a call.
+
+Options: `retry` (0 to 5) tries a failed tool call again after 1 s, 2 s, 4 s ... (each try counts as a call);
+`on_error` is `stop` (default) or `skip`.
 
 Flow: `next` is a step id or a list of `if`/`goto` branches with a final `else`.
 A branch may go back to an earlier step, for example to poll a status.
 
 Expressions use [JMESPath](https://jmespath.org). In `args`, `"{{expr}}"` is replaced by the value.
 The full grammar is in the `run_plan` tool description, which the model reads.
-
-## First measurement
-
-Task: "search a mailbox for the last 7 days (at most 10 results), read every thread,
-answer with a table of subject, first sender and message count".
-Claude Code headless (`claude -p`, Sonnet), no built-in tools.
-A: the mail server's own tools. B: only this proxy in front of the same server.
-
-**Round 1.** The mail server could not handle parallel calls (`max_parallel: 1`)
-and had no output schemas, so the model first made one `call` to see the result shape.
-
-| Average of 3 runs | A: direct tools | B: plan runner | Change |
-| --- | --- | --- | --- |
-| Model turns | 14.7 | 6.7 | -55% |
-| New input tokens (not from cache) | 58,400 | 27,400 | -53% |
-| Cost (USD) | 0.271 | 0.141 | -48% |
-| Time (s) | 26.6 | 35.0 | +32% |
-
-**Round 2.** The mail server was made thread-safe (`max_parallel: 4`) and its read tools
-got output schemas and `readOnlyHint`. A: 3 runs. B: 5 runs.
-
-| Average | A: direct tools | B: plan runner | Change |
-| --- | --- | --- | --- |
-| Model turns | 15.7 | 4.6 | -71% |
-| Cost (USD) | 0.257 | 0.112 | -56% |
-| Time (s) | 21.5 | 18.5 | -14% |
-
-A typical B run is now three turns: `list_tools`, one `run_plan`, then the answer
-(about 0.075 USD and 16 s). One of the five B runs took 11 turns and cost as much as A.
-Traces showed what happened: the mail server's tools failed for some seconds and the
-server hid the error text, so the model re-planned by hand. The cause of those failures
-is not confirmed (they did not repeat on demand). The server now shows its errors,
-retries reads and batches its search; after that, 6 of 6 B runs (3 at a time) took
-3 turns: mean 0.076 USD and 14 s. Six clean runs do not prove the failures are gone.
-With output schemas, the model writes the plan without a probe call.
-
-The message counts were the same in every pair. The answers were not always word for word
-the same: in one B run, the model copied an identifier with one digit missing, and in
-another it used the subject of the latest message instead of the first.
-**Round 3: a longer job.** Two mailboxes, up to 15 threads each, read every thread, then
-one table sorted by message count with a "waiting for reply" column (27 threads, about 30
-tool calls when done directly). The mail server also batches its search and retries
-transient errors. 3 runs each, made with `bench/bench.py`.
-
-| | A: direct tools | B: plan runner | Change |
-| --- | --- | --- | --- |
-| Model turns (median) | 31 | 3 | -90% |
-| Cost, median (USD) | 0.649 | 0.105 | -84% |
-| Cost, mean (USD) | 1.162 | 0.109 | -91% |
-| Time, median (s) | 51 | 30 | -41% |
-| New input tokens (median) | 143,260 | 17,562 | -88% |
-
-All six answers had 27 rows with the same split by account, the same message total and the
-same "waiting" count (rows were not compared word for word).
-One A run cost 2.22 USD and took 142 s; B runs stayed between 0.103 and 0.118 USD.
-The saving grows with the number of steps: the direct version carries every thread it has
-read in its context, while the plan runner returns only the final table.
-These are small samples on one mailbox; your numbers will differ.
-
-**Round 4: two steps per item (`do` sub-plans).** For each sender in one mailbox, search a
-second mailbox for that sender, then read the newest matching thread (8 senders, about 12
-calls directly). 3 runs each. All three B runs used a `do` sub-plan; all six answers had the
-same totals.
-
-| Median | A: direct tools | B: plan runner |
-| --- | --- | --- |
-| Model turns | 13 | 4 |
-| Cost (USD) | 0.126 | 0.078 |
-| Time (s) | 18.8 | 16.8 |
-
-The saving is smaller here because the direct version needs few calls and the results are
-small. The plan runner pays off most when a job has many calls or large intermediate data.
 
 ## Safety
 
@@ -131,31 +102,13 @@ small. The plan runner pays off most when a job has many calls or large intermed
   a timeout, and a maximum result size. A plan may lower these limits, never raise them.
   Sub-plan steps and calls count toward the same limits. The loop items of a whole run
   (all levels) are capped, and so are the calls in flight across the run.
-- `max_parallel` per server caps calls in flight. Use `1` for servers that cannot handle
-  parallel calls.
 
-## Setup
+## How it compares to code mode
 
-```bash
-uv sync
-cp config.example.json config.json   # edit: your servers and allow list
-uv run mcp-plan-runner config.json
-```
-
-For a stdio server, `"log": "logs/name.log"` appends its stderr to that file, so you can see why it failed.
-A relative path starts from the folder the proxy runs in; use an absolute path to be sure. The file is made private (mode 0600).
-
-Add it to an MCP client (stdio), for example Claude Code:
-
-```bash
-claude mcp add plan-runner -- uv run --directory /path/to/mcp-plan-runner mcp-plan-runner config.json
-```
-
-## Tests
-
-```bash
-uv run pytest
-```
+Another way to cut tool-call turns is to let the model write code that calls the tools,
+and run that code in a sandbox (for example Cloudflare's "Code Mode"). Code is more
+flexible. A plan is less flexible, but it needs no sandbox, it can be checked before it
+runs (allowed tools, limits, structure), and every run gives a short, readable trace.
 
 ## Benchmark your own servers
 
@@ -170,9 +123,19 @@ uv run python bench/bench.py bench/my-spec.local.json --runs 3
 
 Each run is a real, paid model session.
 
+## Tests
+
+```bash
+uv run pytest
+```
+
 ## Limits of version 0.1
 
 - Results are best when tools return structured output (`outputSchema`). For text results,
-  the runner tries to parse JSON. Otherwise the step result is the text.
-- Retries are opt-in per step (`retry`).
+  the runner tries to parse JSON. Otherwise the step result is the text, and a plan cannot
+  filter inside it.
 - Remote servers that need OAuth are not supported yet. Stdio servers and plain HTTP URLs work.
+
+## License
+
+MIT

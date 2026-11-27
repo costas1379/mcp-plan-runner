@@ -14,7 +14,7 @@ from typing import Any
 
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp_types import CallToolResult, Tool
+from mcp_types import CallToolResult, TextContent, Tool
 
 from .plan import ToolError
 
@@ -91,7 +91,7 @@ async def stdio_with_log(params: StdioServerParameters, path: str) -> AsyncItera
 
 def normalize(result: CallToolResult) -> Any:
     """Turn a tool result into plain JSON data that plan expressions can use."""
-    text = [c.text for c in result.content if getattr(c, "type", None) == "text"]
+    text = [c.text for c in result.content if isinstance(c, TextContent)]
     if result.is_error:
         raise ToolError(" ".join(text) or "tool returned an error")
     if result.structured_content is not None:
