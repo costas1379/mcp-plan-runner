@@ -106,6 +106,20 @@ The saving grows with the number of steps: the direct version carries every thre
 read in its context, while the plan runner returns only the final table.
 These are small samples on one mailbox; your numbers will differ.
 
+**Round 4: two steps per item (`do` sub-plans).** For each sender in one mailbox, search a
+second mailbox for that sender, then read the newest matching thread (8 senders, about 12
+calls directly). 3 runs each. All three B runs used a `do` sub-plan; all six answers had the
+same totals.
+
+| Median | A: direct tools | B: plan runner |
+| --- | --- | --- |
+| Model turns | 13 | 4 |
+| Cost (USD) | 0.126 | 0.078 |
+| Time (s) | 18.8 | 16.8 |
+
+The saving is smaller here because the direct version needs few calls and the results are
+small. The plan runner pays off most when a job has many calls or large intermediate data.
+
 ## Safety
 
 - A plan may only call tools that are marked read-only (`readOnlyHint`) or match `allow_in_plans`.
