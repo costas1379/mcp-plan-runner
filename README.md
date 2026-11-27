@@ -80,8 +80,24 @@ With output schemas, the model writes the plan without a probe call.
 The message counts were the same in every pair. The answers were not always word for word
 the same: in one B run, the model copied an invoice number with one digit missing, and in
 another it used the subject of the latest message instead of the first.
-This is a small sample on one task. We expect a larger saving for jobs with more steps,
-but that is not measured yet.
+**Round 3: a longer job.** Two mailboxes, up to 15 threads each, read every thread, then
+one table sorted by message count with a "waiting for reply" column (27 threads, about 30
+tool calls when done directly). The mail server also batches its search and retries
+transient errors. 3 runs each, made with `bench/bench.py`.
+
+| | A: direct tools | B: plan runner | Change |
+| --- | --- | --- | --- |
+| Model turns (median) | 31 | 3 | -90% |
+| Cost, median (USD) | 0.649 | 0.105 | -84% |
+| Cost, mean (USD) | 1.162 | 0.109 | -91% |
+| Time, median (s) | 51 | 30 | -41% |
+| New input tokens (median) | 143,260 | 17,562 | -88% |
+
+All six answers had the same 27 rows, the same message total and the same "waiting" count.
+One A run cost 2.22 USD and took 142 s; B runs stayed between 0.103 and 0.118 USD.
+The saving grows with the number of steps: the direct version carries every thread it has
+read in its context, while the plan runner returns only the final table.
+These are small samples on one mailbox; your numbers will differ.
 
 ## Safety
 
@@ -115,9 +131,22 @@ claude mcp add plan-runner -- uv run --directory /path/to/mcp-plan-runner mcp-pl
 uv run pytest
 ```
 
+## Benchmark your own servers
+
+`bench/bench.py` runs the same task in headless Claude Code (`claude -p`) once per variant and
+run, and saves every run as stream-json so you can trace each tool call. Copy
+`bench/spec.example.json`, point each variant at an MCP config file (files named `*.local.json`
+are ignored by git), then:
+
+```bash
+uv run python bench/bench.py bench/my-spec.local.json --runs 3
+```
+
+Each run is a real, paid model session.
+
 ## Limits of version 0.1
 
 - Results are best when tools return structured output (`outputSchema`). For text results,
   the runner tries to parse JSON. Otherwise the step result is the text.
-- No nested sub-plans in `for_each` and no automatic retry.
+- No nested sub-plans in `for_each`. Retries are opt-in per step (`retry`).
 - Remote servers that need OAuth are not supported yet. Stdio servers and plain HTTP URLs work.
