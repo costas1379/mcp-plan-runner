@@ -28,7 +28,10 @@ def run_once(task: str, model: str, variant: dict, path: Path) -> dict:
             subprocess.run(cmd, stdout=f, stderr=err, timeout=900, check=False)
     except (subprocess.TimeoutExpired, OSError) as e:  # one bad run must not stop the benchmark
         return {"calls": [], "failed_plans": 0, "file": str(path), "crash": type(e).__name__}
-    return summarize(path)
+    try:
+        return summarize(path)
+    except (KeyError, TypeError, AttributeError) as e:  # a malformed event line
+        return {"calls": [], "failed_plans": 0, "file": str(path), "crash": f"unreadable output ({type(e).__name__})"}
 
 
 def _failed_plan(content: object) -> bool:
@@ -102,12 +105,12 @@ def main() -> None:
     for name, rs in results.items():
         print(f"\n== {name} ({len(rs)} runs)")
         for r in sorted(rs, key=run_no):
-            if "turns" not in r:
+            if r.get("turns") is None:
                 print(f"  run {run_no(r)}: no result ({r.get('crash', 'see .err file')})")
                 continue
             print(f"  turns={r['turns']} cost={r['cost']:.3f} s={r['seconds']:.1f} new={r['new_tokens']} "
                   f"failed_plans={r['failed_plans']} error={r['error']} calls={r['calls']}")
-        good = [r for r in rs if "turns" in r and not r.get("error")]
+        good = [r for r in rs if r.get("turns") is not None and not r.get("error")]
         if not good:
             print("  no successful runs")
             continue
