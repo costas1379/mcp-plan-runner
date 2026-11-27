@@ -1,0 +1,135 @@
+"""The proxy MCP server: list_tools, call and run_plan over any number of MCP servers."""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from .hub import Hub, load_config
+from .plan import Limits, ToolError, run
+
+RUN_PLAN_DOC = """\
+Run a multi-step plan of tool calls in ONE call and get back only the final value.
+Use it when a job needs several calls, loops or conditions. Find tool names and their
+output shapes with list_tools first. Only read-only (or allow-listed) tools may run in a plan.
+
+Plan = {"start": "<step id>", "steps": {"<id>": <step>, ...}, "input": <optional data>,
+        "limits": {"max_steps", "max_calls", "timeout_s"} (optional, can only lower)}
+Step ids: lowercase letters, digits, underscore. Each step result is stored under its id.
+
+Step kinds (each step is exactly one):
+  call      {"call": "server.tool", "args": {...}}
+  for_each  {"for_each": "<expr giving a list>", "as": "item", "call": "server.tool",
+             "args": {... "{{item.id}}" ...}, "parallel": 4, "max_items": 100}
+            -> list of results, in the same order as the items
+  paginate  {"paginate": "server.tool", "args": {...}, "cursor_in": "<arg name>",
+             "cursor_out": "<expr on one page>", "collect": "<expr on one page>", "max_pages": 10}
+            -> all collected items joined into one list
+  return    {"return": "<expr>"}  ends the plan with this value
+Optional on call/for_each/paginate: "on_error": "stop" (default) | "skip"
+  (skip: a failed call gives null, a failed for_each item gives {"error": ...}).
+
+Flow: "next": "<id>"  or  "next": [{"if": "<expr>", "goto": "<id>", "wait_s": 0}, ..., {"else": "<id>"}]
+A branch may point back to an earlier step (a loop); global limits stop runaway plans.
+No next and no return: the plan ends with the last step's value.
+
+Expressions are JMESPath over {"input": ..., "<step id>": result, "<loop var>": item}.
+  length(s1.items) == `0`        s2[?total > `100`].name        s1.items[0].id
+Literals: numbers and booleans in backticks (`0`, `true`), strings in single quotes ('draft').
+In args, "{{expr}}" is replaced by the value (a whole-string template keeps its type).
+
+Example:
+{"start": "find", "steps": {
+  "find":  {"call": "mail.search", "args": {"q": "invoice"},
+            "next": [{"if": "length(find.messages) == `0`", "goto": "none"}, {"else": "read"}]},
+  "read":  {"for_each": "find.messages", "as": "m", "call": "mail.get_thread",
+            "args": {"id": "{{m.thread_id}}"}, "parallel": 4, "next": "out"},
+  "out":   {"return": "read[].{subject: subject, from: from}"},
+  "none":  {"return": "'no invoices'"}}}
+"""
+
+
+def build_server(targets: dict[str, Any], allow_in_plans: list[str],
+                 limits: Limits | None = None, max_parallel: dict[str, int] | None = None) -> MCPServer:
+    """`targets` maps a server name to anything `mcp.Client` accepts (URL, stdio params, server).
+
+    `max_parallel` caps the calls in flight per server (default 4). Use 1 for servers
+    that are not safe for concurrent calls.
+    """
+    hub = Hub(allow_in_plans=allow_in_plans)
+    lim = limits or Limits()
+    max_parallel = max_parallel or {}
+
+    @asynccontextmanager
+    async def lifespan(_: MCPServer) -> AsyncIterator[None]:
+        async with AsyncExitStack() as stack:
+            for name, target in targets.items():
+                await hub.connect(stack, name, target, max_parallel.get(name, 4))
+            yield
+
+    mcp = MCPServer("plan-runner", lifespan=lifespan, instructions=(
+        "Use list_tools to find tools, then run_plan to run several calls in one go."))
+
+    @mcp.tool()
+    def list_tools(query: str = "", server: str = "") -> list[dict[str, Any]]:
+        """Find tools on the connected servers.
+
+        No query: every tool name with a one-line description.
+        With a query (words, all must match name or description): full input and output schemas.
+        'plan_ok' says whether the tool may run inside run_plan and call.
+        """
+        words = query.lower().split()
+        out = []
+        for full, t in hub.tools.items():
+            if server and not full.startswith(server + "."):
+                continue
+            text = f"{full} {t.description or ''}".lower()
+            if not all(w in text for w in words):
+                continue
+            row: dict[str, Any] = {"name": full, "plan_ok": hub.why_blocked(full) is None}
+            if words:
+                row |= {"description": t.description, "input_schema": t.input_schema,
+                        "output_schema": t.output_schema}
+            else:
+                row["description"] = (t.description or "").strip().split("\n")[0][:160]
+            out.append(row)
+        return out
+
+    @mcp.tool()
+    async def call(tool: str, args: dict[str, Any] | None = None) -> Any:
+        """Call one tool ('server.tool') and return its result as JSON data.
+
+        Use it to see the real shape of a tool's output before you write a plan.
+        """
+        if why := hub.why_blocked(tool):
+            raise ValueError(f"tool {tool!r} {why}")
+        try:
+            return await hub.call(tool, args or {})
+        except ToolError as e:
+            raise ValueError(str(e)) from None
+
+    @mcp.tool(description=RUN_PLAN_DOC)
+    async def run_plan(plan: dict[str, Any]) -> dict[str, Any]:
+        return await run(plan, hub.call, lim, hub.why_blocked)
+
+    return mcp
+
+
+def main() -> None:
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MCP_PLAN_RUNNER_CONFIG")
+    if not path:
+        sys.exit("usage: mcp-plan-runner <config.json>  (or set MCP_PLAN_RUNNER_CONFIG)")
+    targets, parallel, allow = load_config(path)
+    build_server(targets, allow, max_parallel=parallel).run("stdio")
+
+
+if __name__ == "__main__":
+    main()

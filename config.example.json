@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "mail": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/mail-mcp", "mail-mcp"],
+      "env": {"MAIL_TOKEN_FILE": "/path/to/token.json"},
+      "max_parallel": 1
+    },
+    "docs": {
+      "url": "https://example.com/mcp"
+    }
+  },
+  "allow_in_plans": ["mail.search", "mail.get_thread", "docs.read_page"]
+}

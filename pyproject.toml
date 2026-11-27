@@ -1,0 +1,32 @@
+[project]
+name = "mcp-plan-runner"
+version = "0.1.0"
+description = "One MCP tool that runs a whole plan of tool calls (calls, loops, conditions) across any MCP servers."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Costas" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "jmespath>=1.1.0",
+    "mcp>=2.3.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[project.scripts]
+mcp-plan-runner = "mcp_plan_runner.server:main"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

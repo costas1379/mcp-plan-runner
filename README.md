@@ -1,0 +1,86 @@
+# mcp-plan-runner
+
+An MCP proxy that lets a model run a whole **plan** of tool calls in one call.
+
+A normal agent calls one tool, reads the result, decides, and calls the next tool.
+Each step costs a model turn, and every intermediate result goes into the context.
+With `run_plan`, the model writes the full plan once: calls, loops and conditions.
+The runner executes it next to the tools and returns only the final value.
+
+It works with any MCP server. The servers need no changes.
+
+## Tools
+
+The proxy connects to the servers in its config and exposes three tools:
+
+| Tool | Purpose |
+| --- | --- |
+| `list_tools(query, server)` | Find tools. With a query, it returns the input and output schemas. |
+| `call(tool, args)` | Call one tool and return its result as JSON. Use it to see an output shape. |
+| `run_plan(plan)` | Validate and run a plan. Returns `ok`, `result`, `calls` and a short `trace`. |
+
+Tool names are `server.tool`, for example `mail.search`.
+
+## A plan
+
+```json
+{"start": "find", "steps": {
+  "find": {"call": "mail.search", "args": {"q": "invoice"},
+           "next": [{"if": "length(find.messages) == `0`", "goto": "none"}, {"else": "read"}]},
+  "read": {"for_each": "find.messages", "as": "m", "call": "mail.get_thread",
+           "args": {"id": "{{m.thread_id}}"}, "parallel": 4, "next": "out"},
+  "out":  {"return": "read[].{subject: subject, from: from}"},
+  "none": {"return": "'no invoices'"}}}
+```
+
+Step kinds:
+
+- `call`: one tool call.
+- `for_each`: one tool call for each item of a list, optionally in parallel. Gives a list.
+- `paginate`: calls a tool again with the cursor from the last page until there is no cursor. Gives one list.
+- `return`: ends the plan with a value.
+
+Flow: `next` is a step id or a list of `if`/`goto` branches with a final `else`.
+A branch may go back to an earlier step, for example to poll a status.
+
+Expressions use [JMESPath](https://jmespath.org). In `args`, `"{{expr}}"` is replaced by the value.
+The full grammar is in the `run_plan` tool description, which the model reads.
+
+## Safety
+
+- A plan may only call tools that are marked read-only (`readOnlyHint`) or match `allow_in_plans`.
+  Other tools are rejected before the plan runs. Call write tools on their own server,
+  so that the normal approval prompt of your client applies.
+  Note: `readOnlyHint` is the server's own claim. Only connect servers you trust, and
+  prefer exact tool names in `allow_in_plans` over wildcards.
+- Hard limits stop runaway plans: maximum steps, maximum tool calls (each loop item counts),
+  a timeout, and a maximum result size. A plan may lower these limits, never raise them.
+- `max_parallel` per server caps calls in flight. Use `1` for servers that cannot handle
+  parallel calls.
+
+## Setup
+
+```bash
+uv sync
+cp config.example.json config.json   # edit: your servers and allow list
+uv run mcp-plan-runner config.json
+```
+
+Add it to an MCP client (stdio), for example Claude Code:
+
+```bash
+claude mcp add plan-runner -- uv run --directory /path/to/mcp-plan-runner mcp-plan-runner config.json
+```
+
+## Tests
+
+```bash
+uv run pytest
+```
+
+## Limits of version 0.1
+
+- Results are best when tools return structured output (`outputSchema`). For text results,
+  the runner tries to parse JSON. Otherwise the step result is the text.
+- No nested sub-plans in `for_each` and no automatic retry.
+- Remote servers that need OAuth are not supported yet. Stdio servers and plain HTTP URLs work.

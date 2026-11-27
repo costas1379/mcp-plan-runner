@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+# real configs hold local paths and maybe tokens; commit only config.example.json
+config.json
+*.local.json
