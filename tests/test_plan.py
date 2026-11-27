@@ -175,3 +175,93 @@ async def test_wrong_types_are_rejected_not_raised():
     out = await run(plan, fake())
     text = "\n".join(out["problems"])
     assert "target must be a step id" in text and "wait_s" in text and "parallel" in text
+
+
+FAST = Limits(retry_base_s=0)
+
+
+def flaky(fails, log=None, error=ToolError):
+    """A tool that fails `fails` times for each id, then succeeds."""
+    seen = {}
+
+    async def call(tool, args):
+        if log is not None:
+            log.append((tool, args))
+        key = args.get("id")
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] <= fails.get(key, 0):
+            raise error("busy")
+        return {"id": key}
+    return call
+
+
+async def test_retry_succeeds_after_two_failures():
+    plan = {"start": "a", "steps": {"a": {"call": "x.y", "args": {"id": 1}, "retry": 2}}}
+    out = await run(plan, flaky({1: 2}), FAST)
+    assert out["ok"], out
+    assert out["calls"] == 3 and out["trace"][0]["retries"] == 2
+
+
+async def test_too_few_retries_fail_with_stop():
+    plan = {"start": "a", "steps": {"a": {"call": "x.y", "args": {"id": 1}, "retry": 1}}}
+    out = await run(plan, flaky({1: 2}), FAST)
+    assert not out["ok"] and "busy" in out["error"]
+    assert out["calls"] == 2
+
+
+async def test_retries_count_toward_max_calls():
+    plan = {"start": "a", "steps": {"a": {"call": "x.y", "args": {"id": 1}, "retry": 5}}}
+    out = await run(plan, flaky({1: 5}), Limits(retry_base_s=0, max_calls=3))
+    assert not out["ok"] and "max_calls" in out["error"]
+    assert out["calls"] == 3
+
+
+async def test_for_each_retries_only_the_failing_item():
+    log = []
+    plan = {"start": "a", "steps": {"a": {"for_each": "input", "as": "i", "call": "x.y",
+                                          "args": {"id": "{{i}}"}, "retry": 2}},
+            "input": [1, 2, 3]}
+    out = await run(plan, flaky({2: 1}, log), FAST)
+    assert out["ok"], out
+    assert [a["id"] for _, a in log].count(2) == 2
+    assert [a["id"] for _, a in log].count(1) == 1 and [a["id"] for _, a in log].count(3) == 1
+    assert out["trace"][0]["retries"] == 1
+
+
+async def test_plan_stopped_is_not_retried():
+    from mcp_plan_runner.plan import PlanStopped
+    log = []
+    plan = {"start": "a", "steps": {"a": {"call": "x.y", "args": {"id": 1}, "retry": 3}}}
+    out = await run(plan, flaky({1: 1}, log, error=PlanStopped), FAST)
+    assert not out["ok"] and len(log) == 1
+    assert "retries" not in out["trace"][0]
+
+
+def test_retry_must_be_a_small_whole_number():
+    for bad in (9, "2", -1, 1.5, True):
+        plan = {"start": "a", "steps": {"a": {"call": "x.y", "retry": bad}}}
+        assert any("retry" in e for e in validate(plan)), bad
+    assert validate({"start": "a", "steps": {"a": {"call": "x.y", "retry": 0}}}) == []
+
+
+async def test_paginate_retries_a_failed_page():
+    state = {"fails": 1}
+    base = fake([])
+
+    async def flaky(tool, args):
+        if tool == "shop.pages" and args.get("cursor") == 1 and state["fails"]:
+            state["fails"] -= 1
+            raise ToolError("busy")
+        return await base(tool, args)
+
+    plan = {"start": "p", "steps": {"p": {"paginate": "shop.pages", "cursor_in": "cursor",
+                                          "cursor_out": "next", "collect": "rows", "retry": 1}}}
+    out = await run(plan, flaky, Limits(retry_base_s=0))
+    assert out["ok"] and out["result"] == [0, 1, 10, 11, 20, 21]
+    assert out["trace"][0]["retries"] == 1
+
+
+def test_plan_cannot_change_server_only_limits():
+    lim = Limits().capped_by({"retry_base_s": 1e-9, "max_parallel": 1, "max_steps": 5, "max_calls": True})
+    assert lim.retry_base_s == Limits().retry_base_s and lim.max_parallel == Limits().max_parallel
+    assert lim.max_steps == 5 and lim.max_calls == Limits().max_calls

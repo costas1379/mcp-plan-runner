@@ -35,6 +35,9 @@ class PlanStopped(Exception):
     """A limit was reached or a step failed with on_error=stop."""
 
 
+PLAN_LIMITS = ("max_steps", "max_calls", "timeout_s")  # the limits a plan may lower
+
+
 @dataclass
 class Limits:
     max_steps: int = 100
@@ -43,14 +46,15 @@ class Limits:
     max_items: int = 500  # for_each items and paginate pages, per step
     max_parallel: int = 8
     max_result_chars: int = 20_000
+    retry_base_s: float = 1.0  # first wait before a retry; it doubles each time
 
     def capped_by(self, requested: dict[str, Any] | None) -> Limits:
-        """A plan may lower the limits, never raise them."""
+        """A plan may lower these limits, never raise them. Other fields stay server-only."""
         if not requested:
             return self
         out = Limits(**self.__dict__)
         for k, v in requested.items():
-            if hasattr(out, k) and isinstance(v, int | float) and v > 0:
+            if k in PLAN_LIMITS and isinstance(v, int | float) and not isinstance(v, bool) and v > 0:
                 setattr(out, k, min(getattr(out, k), v))
         return out
 
@@ -160,6 +164,9 @@ def validate(plan: Any, tool_allowed: Callable[[str], str | None] | None = None)
         for key in ("parallel", "max_items", "max_pages"):
             if key in step and not (_is_num(step[key]) and isinstance(step[key], int) and step[key] > 0):
                 errors.append(f"{w}.{key}: must be a whole number > 0")
+        if "retry" in step and not (_is_num(step["retry"]) and isinstance(step["retry"], int)
+                                    and step["retry"] <= 5):
+            errors.append(f"{w}.retry: must be a whole number from 0 to 5")
 
         if kind == "for_each":
             _compile(step["for_each"], f"{w}.for_each", errors)
@@ -251,6 +258,19 @@ class _Run:
         self.calls += 1
         return await self.call_tool(tool, args)
 
+    async def call_retry(self, step: dict[str, Any], tool: str, args: dict[str, Any],
+                         entry: dict[str, Any]) -> Any:
+        """Call a tool; on a ToolError, try again up to step["retry"] times with backoff."""
+        retry = step.get("retry", 0)
+        for attempt in range(retry + 1):
+            try:
+                return await self.call(tool, args)
+            except ToolError:
+                if attempt == retry:
+                    raise
+                entry["retries"] = entry.get("retries", 0) + 1
+                await asyncio.sleep(self.limits.retry_base_s * 2 ** attempt)
+
 
 async def run(plan: dict[str, Any], call_tool: CallFn, limits: Limits | None = None,
               tool_allowed: Callable[[str], str | None] | None = None) -> dict[str, Any]:
@@ -294,7 +314,7 @@ async def _execute(steps: dict[str, Any], sid: str, ctx: dict[str, Any], r: _Run
 
         try:
             if kind == "call":
-                last = await _call_step(step, ctx, r)
+                last = await _call_step(step, ctx, r, entry)
             elif kind == "for_each":
                 last = await _for_each(sid, step, ctx, r, entry)
             else:
@@ -314,8 +334,9 @@ async def _execute(steps: dict[str, Any], sid: str, ctx: dict[str, Any], r: _Run
     return last
 
 
-async def _call_step(step: dict[str, Any], ctx: dict[str, Any], r: _Run) -> Any:
-    return await r.call(step["call"], render(step.get("args", {}), ctx))
+async def _call_step(step: dict[str, Any], ctx: dict[str, Any], r: _Run,
+                     entry: dict[str, Any]) -> Any:
+    return await r.call_retry(step, step["call"], render(step.get("args", {}), ctx), entry)
 
 
 async def _for_each(sid: str, step: dict[str, Any], ctx: dict[str, Any], r: _Run,
@@ -342,7 +363,7 @@ async def _for_each(sid: str, step: dict[str, Any], ctx: dict[str, Any], r: _Run
                 raise asyncio.CancelledError
             local = {**ctx, var: item}
             try:
-                return await r.call(step["call"], render(step.get("args", {}), local))
+                return await r.call_retry(step, step["call"], render(step.get("args", {}), local), entry)
             except ToolError as e:
                 if skip:
                     entry["errors"] = entry.get("errors", 0) + 1
@@ -370,7 +391,7 @@ async def _paginate(sid: str, step: dict[str, Any], ctx: dict[str, Any], r: _Run
     pages = 0
     cursor = None
     while pages < cap:
-        page = await r.call(step["paginate"], args)
+        page = await r.call_retry(step, step["paginate"], args, entry)
         pages += 1
         got = evaluate(step["collect"], page)
         if isinstance(got, list):

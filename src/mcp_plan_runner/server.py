@@ -33,7 +33,10 @@ Step kinds (each step is exactly one):
             -> all collected items joined into one list
   return    {"return": "<expr>"}  ends the plan with this value
 Optional on call/for_each/paginate: "on_error": "stop" (default) | "skip"
-  (skip: a failed call gives null, a failed for_each item gives {"error": ...}).
+  (skip: a failed call gives null, a failed for_each item gives {"error": ...}),
+  "retry": 0-5 (default 0) tries a failed call again after 1 s, 2 s, 4 s ... (per item or page).
+  Use retry for tools that fail for a short time; on_error applies when the retries are used up.
+  Do not retry errors that will not change (bad arguments, not found), or tools that write.
 
 Flow: "next": "<id>"  or  "next": [{"if": "<expr>", "goto": "<id>", "wait_s": 0}, ..., {"else": "<id>"}]
 A branch may point back to an earlier step (a loop); global limits stop runaway plans.
@@ -49,7 +52,7 @@ Example:
   "find":  {"call": "mail.search", "args": {"q": "invoice"},
             "next": [{"if": "length(find.messages) == `0`", "goto": "none"}, {"else": "read"}]},
   "read":  {"for_each": "find.messages", "as": "m", "call": "mail.get_thread",
-            "args": {"id": "{{m.thread_id}}"}, "parallel": 4, "next": "out"},
+            "args": {"id": "{{m.thread_id}}"}, "parallel": 4, "retry": 2, "next": "out"},
   "out":   {"return": "read[].{subject: subject, from: from}"},
   "none":  {"return": "'no invoices'"}}}
 """

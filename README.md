@@ -39,6 +39,7 @@ Step kinds:
 - `for_each`: one tool call for each item of a list, optionally in parallel. Gives a list.
 - `paginate`: calls a tool again with the cursor from the last page until there is no cursor. Gives one list.
 - `return`: ends the plan with a value.
+- `retry` (optional on `call`, `for_each` and `paginate`, 0 to 5): tries a failed tool call again after 1 s, 2 s, 4 s ... Each try counts as a call.
 
 Flow: `next` is a step id or a list of `if`/`goto` branches with a final `else`.
 A branch may go back to an earlier step, for example to poll a status.

@@ -6,3 +6,5 @@ dist/
 # real configs hold local paths and maybe tokens; commit only config.example.json
 config.json
 *.local.json
+bench/results/
+bench/*.local.json

@@ -1,0 +1,15 @@
+{
+  "task": "Use the mail tools. In the account \"work\", search for messages with the query \"newer_than:7d\" (at most 10 results). Read every thread you find. Answer only with a Markdown table: subject, sender of the first message, number of messages in the thread.",
+  "model": "sonnet",
+  "runs": 3,
+  "variants": {
+    "direct": {
+      "mcp_config": "bench/direct.local.json",
+      "allowed": ["mcp__mail__search_mail", "mcp__mail__get_thread"]
+    },
+    "plan": {
+      "mcp_config": "bench/plan.local.json",
+      "allowed": ["mcp__plan-runner__list_tools", "mcp__plan-runner__call", "mcp__plan-runner__run_plan"]
+    }
+  }
+}
