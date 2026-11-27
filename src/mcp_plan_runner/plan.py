@@ -138,8 +138,10 @@ def _check_steps(plan: dict[str, Any], top: str, prefix: str, outer: set[str], d
         errors.append(f"{top}steps must be a non-empty object")
         return
     start = plan.get("start")
-    if start not in steps:
+    if not isinstance(start, str) or start not in steps:
         errors.append(f"{top}start {start!r} is not a step id")
+    if not prefix and "limits" in plan and not isinstance(plan["limits"], dict):
+        errors.append(f"{top}limits must be an object")
 
     for sid, step in steps.items():
         w = f"{prefix}steps.{sid}"
@@ -241,7 +243,10 @@ def step_kind(step: dict[str, Any]) -> str | None:
 
 
 def evaluate(expr: str, ctx: dict[str, Any]) -> Any:
-    return jmespath.search(expr, ctx)
+    try:
+        return jmespath.search(expr, ctx)
+    except ValueError as e:  # JMESPath raises plain ValueError for some inputs, e.g. slice step 0
+        raise PlanStopped(f"expression {expr!r} failed: {e}") from None
 
 
 def render(value: Any, ctx: dict[str, Any]) -> Any:
@@ -483,7 +488,11 @@ def _next(next_: Any, ctx: dict[str, Any]) -> tuple[str | None, float]:
 
 
 def _cap(out: dict[str, Any], max_chars: int) -> dict[str, Any]:
-    text = json.dumps(out.get("result"), ensure_ascii=False, default=str)
+    try:
+        text = json.dumps(out.get("result"), ensure_ascii=False, default=str)
+    except (ValueError, TypeError, RecursionError) as e:  # e.g. an int with more than 4300 digits
+        out.update(ok=False, result=None, error=f"result cannot be encoded as JSON: {type(e).__name__}")
+        return out
     if len(text) > max_chars:
         out["result"] = text[:max_chars]
         out["truncated"] = f"result was {len(text)} chars, cut to {max_chars}; filter more in 'return'"

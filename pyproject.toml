@@ -9,10 +9,23 @@ authors = [
     { name = "Costas" }
 ]
 requires-python = ">=3.12"
+keywords = ["mcp", "model-context-protocol", "llm", "agents", "tool-calling", "proxy"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries",
+]
 dependencies = [
     "jmespath>=1.1.0",
     "mcp>=2.3.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/costas1379/mcp-plan-runner"
+Changelog = "https://github.com/costas1379/mcp-plan-runner/blob/main/CHANGELOG.md"
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14.0"]
@@ -20,6 +33,7 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.170.22",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
 ]
