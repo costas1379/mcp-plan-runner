@@ -50,8 +50,11 @@ The full grammar is in the `run_plan` tool description, which the model reads.
 
 Task: "search a mailbox for the last 7 days (at most 10 results), read every thread,
 answer with a table of subject, first sender and message count".
-Claude Code headless (`claude -p`, Sonnet), no built-in tools, 3 runs each.
+Claude Code headless (`claude -p`, Sonnet), no built-in tools.
 A: the mail server's own tools. B: only this proxy in front of the same server.
+
+**Round 1.** The mail server could not handle parallel calls (`max_parallel: 1`)
+and had no output schemas, so the model first made one `call` to see the result shape.
 
 | Average of 3 runs | A: direct tools | B: plan runner | Change |
 | --- | --- | --- | --- |
@@ -60,10 +63,22 @@ A: the mail server's own tools. B: only this proxy in front of the same server.
 | Cost (USD) | 0.271 | 0.141 | -48% |
 | Time (s) | 26.6 | 35.0 | +32% |
 
-In the first pair, both answers were identical (same subjects and counts). In the other
-two pairs, both answers had the same number of rows.
-B is slower in this test because the mail server cannot handle parallel calls
-(`max_parallel: 1`), and the model first makes one `call` to see the output shape.
+**Round 2.** The mail server was made thread-safe (`max_parallel: 4`) and its read tools
+got output schemas and `readOnlyHint`. A: 3 runs. B: 5 runs.
+
+| Average | A: direct tools | B: plan runner | Change |
+| --- | --- | --- | --- |
+| Model turns | 15.7 | 4.6 | -71% |
+| Cost (USD) | 0.257 | 0.112 | -56% |
+| Time (s) | 21.5 | 18.5 | -14% |
+
+A typical B run is now three turns: `list_tools`, one `run_plan`, then the answer
+(about 0.075 USD and 16 s). One of the five B runs took 11 turns and cost as much as A.
+With output schemas, the model writes the plan without a probe call.
+
+The message counts were the same in every pair. The answers were not always word for word
+the same: in one B run, the model copied an invoice number with one digit missing, and in
+another it used the subject of the latest message instead of the first.
 This is a small sample on one task. We expect a larger saving for jobs with more steps,
 but that is not measured yet.
 
