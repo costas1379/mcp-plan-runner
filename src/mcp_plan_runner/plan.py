@@ -23,8 +23,9 @@ CallFn = Callable[[str, dict[str, Any]], Awaitable[Any]]
 
 STEP_ID = re.compile(r"^[a-z_][a-z0-9_]*$")
 TEMPLATE = re.compile(r"\{\{(.+?)\}\}")
-KINDS = ("call", "for_each", "paginate", "return")
+KINDS = ("call", "do", "for_each", "paginate", "return")
 RESERVED = {"input"}  # names a step or loop variable may not use
+MAX_DEPTH = 2  # sub-plans (for_each + do) may nest this deep
 
 
 class ToolError(Exception):
@@ -40,10 +41,10 @@ PLAN_LIMITS = ("max_steps", "max_calls", "timeout_s")  # the limits a plan may l
 
 @dataclass
 class Limits:
-    max_steps: int = 100
+    max_steps: int = 1000
     max_calls: int = 200
     timeout_s: float = 120.0
-    max_items: int = 500  # for_each items and paginate pages, per step
+    max_items: int = 500  # paginate pages per step; for_each items per step and per plan
     max_parallel: int = 8
     max_result_chars: int = 20_000
     retry_base_s: float = 1.0  # first wait before a retry; it doubles each time
@@ -125,23 +126,33 @@ def validate(plan: Any, tool_allowed: Callable[[str], str | None] | None = None)
     errors: list[str] = []
     if not isinstance(plan, dict):
         return ["plan must be an object"]
+    _check_steps(plan, "plan.", "", set(), 0, tool_allowed, errors)
+    return errors
+
+
+def _check_steps(plan: dict[str, Any], top: str, prefix: str, outer: set[str], depth: int,
+                 tool_allowed: Callable[[str], str | None] | None, errors: list[str]) -> None:
+    """Check a plan or sub-plan. `outer` holds the names it can see from enclosing plans."""
     steps = plan.get("steps")
     if not isinstance(steps, dict) or not steps:
-        return ["plan.steps must be a non-empty object"]
+        errors.append(f"{top}steps must be a non-empty object")
+        return
     start = plan.get("start")
     if start not in steps:
-        errors.append(f"plan.start {start!r} is not a step id")
+        errors.append(f"{top}start {start!r} is not a step id")
 
     for sid, step in steps.items():
-        w = f"steps.{sid}"
+        w = f"{prefix}steps.{sid}"
         if not STEP_ID.match(sid) or sid in RESERVED:
             errors.append(f"{w}: step id must match [a-z_][a-z0-9_]* and not be 'input'")
+        if sid in outer:
+            errors.append(f"{w}: step id is already used by an outer step or loop variable")
         if not isinstance(step, dict):
             errors.append(f"{w}: step must be an object")
             continue
         kind = step_kind(step)
         if kind is None:
-            errors.append(f"{w}: needs exactly one of call, for_each (+call), paginate, return")
+            errors.append(f"{w}: needs exactly one of call, for_each (+call or do), paginate, return")
             continue
 
         if kind == "return":
@@ -150,15 +161,21 @@ def validate(plan: Any, tool_allowed: Callable[[str], str | None] | None = None)
                 errors.append(f"{w}: a return step has no 'next'")
             continue
 
-        tool = step.get("paginate") if kind == "paginate" else step.get("call")
-        if not isinstance(tool, str):
-            errors.append(f"{w}: tool name must be a string")
-        elif tool_allowed is not None and (why := tool_allowed(tool)):
-            errors.append(f"{w}: tool {tool!r} {why}")
-        args = step.get("args", {})
-        if not isinstance(args, dict):
-            errors.append(f"{w}.args: must be an object")
-        _check_templates(args, f"{w}.args", errors)
+        sub = step.get("do")
+        if sub is None:
+            tool = step.get("paginate") if kind == "paginate" else step.get("call")
+            if not isinstance(tool, str):
+                errors.append(f"{w}: tool name must be a string")
+            elif tool_allowed is not None and (why := tool_allowed(tool)):
+                errors.append(f"{w}: tool {tool!r} {why}")
+            args = step.get("args", {})
+            if not isinstance(args, dict):
+                errors.append(f"{w}.args: must be an object")
+            _check_templates(args, f"{w}.args", errors)
+        else:
+            for key in ("args", "retry"):
+                if key in step:
+                    errors.append(f"{w}.{key}: not allowed with 'do'; put it on the sub-plan's steps")
         if step.get("on_error", "stop") not in ("stop", "skip"):
             errors.append(f"{w}.on_error: must be 'stop' or 'skip'")
         for key in ("parallel", "max_items", "max_pages"):
@@ -171,8 +188,18 @@ def validate(plan: Any, tool_allowed: Callable[[str], str | None] | None = None)
         if kind == "for_each":
             _compile(step["for_each"], f"{w}.for_each", errors)
             var = step.get("as")
-            if not isinstance(var, str) or not STEP_ID.match(var) or var in RESERVED or var in steps:
-                errors.append(f"{w}.as: needs a loop variable name that is not a step id")
+            if (not isinstance(var, str) or not STEP_ID.match(var) or var in RESERVED
+                    or var in steps or var in outer):
+                errors.append(f"{w}.as: needs a loop variable name; "
+                              "it must not reuse a step id or outer name")
+            if sub is not None:
+                if depth >= MAX_DEPTH:
+                    errors.append(f"{w}.do: sub-plans may nest at most {MAX_DEPTH} levels deep")
+                elif not isinstance(sub, dict):
+                    errors.append(f"{w}.do: must be an object with start and steps")
+                else:
+                    seen = outer | set(steps) | ({var} if isinstance(var, str) else set())
+                    _check_steps(sub, f"{w}.do.", f"{w}.do.", seen, depth + 1, tool_allowed, errors)
         if kind == "paginate":
             for key in ("cursor_in", "cursor_out", "collect"):
                 if not isinstance(step.get(key), str):
@@ -184,7 +211,6 @@ def validate(plan: Any, tool_allowed: Callable[[str], str | None] | None = None)
         for t in _targets(step.get("next"), w, errors):
             if t not in steps:
                 errors.append(f"{w}: next step {t!r} does not exist")
-    return errors
 
 
 def _is_num(v: Any) -> bool:
@@ -204,7 +230,7 @@ def step_kind(step: dict[str, Any]) -> str | None:
         return "return"
     if has == {"call"}:
         return "call"
-    if has == {"for_each", "call"}:
+    if has in ({"for_each", "call"}, {"for_each", "do"}):
         return "for_each"
     if has == {"paginate"}:
         return "paginate"
@@ -250,13 +276,19 @@ class _Run:
     limits: Limits
     calls: int = 0
     steps: int = 0
+    items: int = 0  # for_each items across the whole run, all levels
     trace: list[dict[str, Any]] = field(default_factory=list)
+    gate: asyncio.Semaphore = field(init=False)  # calls in flight across the whole run
+
+    def __post_init__(self) -> None:
+        self.gate = asyncio.Semaphore(max(1, self.limits.max_parallel))
 
     async def call(self, tool: str, args: dict[str, Any]) -> Any:
         if self.calls >= self.limits.max_calls:
             raise PlanStopped(f"max_calls ({self.limits.max_calls}) reached")
         self.calls += 1
-        return await self.call_tool(tool, args)
+        async with self.gate:
+            return await self.call_tool(tool, args)
 
     async def call_retry(self, step: dict[str, Any], tool: str, args: dict[str, Any],
                          entry: dict[str, Any]) -> Any:
@@ -284,7 +316,7 @@ async def run(plan: dict[str, Any], call_tool: CallFn, limits: Limits | None = N
     ctx: dict[str, Any] = {"input": plan.get("input")}
     try:
         async with asyncio.timeout(lim.timeout_s):
-            result = await _execute(plan["steps"], plan["start"], ctx, r)
+            result = await _execute(plan["steps"], plan["start"], ctx, r, r.trace)
         out = {"ok": True, "result": result}
     except TimeoutError:
         out = {"ok": False, "error": f"timeout ({lim.timeout_s}s) reached"}
@@ -295,7 +327,9 @@ async def run(plan: dict[str, Any], call_tool: CallFn, limits: Limits | None = N
     return _cap(out, lim.max_result_chars)
 
 
-async def _execute(steps: dict[str, Any], sid: str, ctx: dict[str, Any], r: _Run) -> Any:
+async def _execute(steps: dict[str, Any], sid: str, ctx: dict[str, Any], r: _Run,
+                   trace: list[dict[str, Any]]) -> Any:
+    """Run steps from `sid`. Each step's trace entry goes into `trace`."""
     last: Any = None
     while sid is not None:
         if r.steps >= r.limits.max_steps:
@@ -306,7 +340,7 @@ async def _execute(steps: dict[str, Any], sid: str, ctx: dict[str, Any], r: _Run
         t0 = time.monotonic()
         calls0 = r.calls
         entry: dict[str, Any] = {"step": sid}
-        r.trace.append(entry)
+        trace.append(entry)
 
         if kind == "return":
             v = step["return"]
@@ -350,9 +384,14 @@ async def _for_each(sid: str, step: dict[str, Any], ctx: dict[str, Any], r: _Run
     cap = min(step.get("max_items", r.limits.max_items), r.limits.max_items)
     if len(items) > cap:
         raise PlanStopped(f"step {sid!r}: {len(items)} items is more than max_items ({cap})")
+    if r.items + len(items) > r.limits.max_items:
+        raise PlanStopped(f"step {sid!r}: {len(items)} more items would pass the plan-wide limit of "
+                          f"{r.limits.max_items} for_each items ({r.items} used so far)")
+    r.items += len(items)
     sem = asyncio.Semaphore(max(1, min(step.get("parallel", 1), r.limits.max_parallel)))
     skip = step.get("on_error", "stop") == "skip"
     var = step["as"]
+    sub = step.get("do")
 
     failed = False
 
@@ -363,10 +402,16 @@ async def _for_each(sid: str, step: dict[str, Any], ctx: dict[str, Any], r: _Run
                 raise asyncio.CancelledError
             local = {**ctx, var: item}
             try:
-                return await r.call_retry(step, step["call"], render(step.get("args", {}), local), entry)
+                if sub is None:
+                    return await r.call_retry(step, step["call"], render(step.get("args", {}), local), entry)
+                sub_trace: list[dict[str, Any]] = []  # kept out of the plan trace; only totals count
+                try:
+                    return await _execute(sub["steps"], sub["start"], local, r, sub_trace)
+                finally:
+                    _roll_up(sub_trace, entry)
             except ToolError as e:
                 if skip:
-                    entry["errors"] = entry.get("errors", 0) + 1
+                    _note_errors(entry, 1, str(e))
                     return {"error": str(e)}
                 failed = True
                 raise
@@ -381,6 +426,23 @@ async def _for_each(sid: str, step: dict[str, Any], ctx: dict[str, Any], r: _Run
     except BaseExceptionGroup as eg:
         raise eg.exceptions[0] from None
     return [t.result() for t in tasks]
+
+
+def _note_errors(entry: dict[str, Any], n: int, msg: str | None) -> None:
+    entry["errors"] = entry.get("errors", 0) + n
+    if msg and "first_error" not in entry:
+        entry["first_error"] = msg[:200]
+
+
+def _roll_up(sub_trace: list[dict[str, Any]], entry: dict[str, Any]) -> None:
+    """Add the retries and skipped errors of one sub-plan run to its for_each entry."""
+    for e in sub_trace:
+        if e.get("retries"):
+            entry["retries"] = entry.get("retries", 0) + e["retries"]
+        if "error" in e:  # a skipped step
+            _note_errors(entry, 1, e["error"])
+        if e.get("errors"):  # a nested for_each
+            _note_errors(entry, e["errors"], e.get("first_error"))
 
 
 async def _paginate(sid: str, step: dict[str, Any], ctx: dict[str, Any], r: _Run,

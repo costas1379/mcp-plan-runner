@@ -6,11 +6,14 @@ import asyncio
 import fnmatch
 import json
 import logging
-from contextlib import AsyncExitStack
+import os
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
 from mcp import Client, StdioServerParameters
+from mcp.client.stdio import stdio_client
 from mcp_types import CallToolResult, Tool
 
 from .plan import ToolError
@@ -27,9 +30,15 @@ class Hub:
     tools: dict[str, Tool] = field(default_factory=dict)  # "server.tool" -> Tool
     gates: dict[str, asyncio.Semaphore] = field(default_factory=dict)  # calls in flight per server
 
-    async def connect(self, stack: AsyncExitStack, name: str, target: Any, max_parallel: int = 4) -> None:
-        """Open a client and keep it open for the life of `stack`. A failed server is skipped."""
+    async def connect(self, stack: AsyncExitStack, name: str, target: Any, max_parallel: int = 4,
+                      log_path: str | None = None) -> None:
+        """Open a client and keep it open for the life of `stack`. A failed server is skipped.
+
+        With `log_path`, a stdio server's stderr is appended to that file.
+        """
         self.gates[name] = asyncio.Semaphore(max(1, max_parallel))
+        if log_path:
+            target = stdio_with_log(target, log_path)
         try:
             client = await stack.enter_async_context(Client(target))
             cursor = None
@@ -61,7 +70,23 @@ class Hub:
         server, _, tool = full_name.partition(".")
         async with self.gates[server]:
             result = await self.clients[server].call_tool(tool, args)
-        return normalize(result)
+        try:
+            return normalize(result)
+        except ToolError as e:
+            log.warning("%s error: %s", full_name, str(e)[:300])
+            raise
+
+
+@asynccontextmanager
+async def stdio_with_log(params: StdioServerParameters, path: str) -> AsyncIterator[Any]:
+    """A stdio transport that appends the server's stderr to `path`."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    # 0600: server stderr can hold secrets. fchmod also tightens a file that already exists.
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "a") as f:
+        async with stdio_client(params, errlog=f) as streams:
+            yield streams
 
 
 def normalize(result: CallToolResult) -> Any:
@@ -84,23 +109,31 @@ def _maybe_json(text: str) -> Any:
         return text
 
 
-def load_config(path: str) -> tuple[dict[str, Any], dict[str, int], list[str]]:
+def load_config(path: str) -> tuple[dict[str, Any], dict[str, int], list[str], dict[str, str]]:
     """Read the config file.
 
-    Returns (server name -> Client target, server name -> max_parallel, allow_in_plans).
+    Returns (server name -> Client target, server name -> max_parallel, allow_in_plans,
+    server name -> stderr log path).
     """
     with open(path) as f:
         cfg = json.load(f)
     targets: dict[str, Any] = {}
     parallel: dict[str, int] = {}
+    logs: dict[str, str] = {}
     for name, s in cfg.get("servers", {}).items():
         if "." in name:
             raise ValueError(f"server name {name!r} may not contain '.'")
         if "url" in s:
+            if "log" in s:
+                raise ValueError(f"server {name!r}: 'log' works only for stdio servers")
             targets[name] = s["url"]
         else:
             targets[name] = StdioServerParameters(
                 command=s["command"], args=s.get("args", []), env=s.get("env"), cwd=s.get("cwd"))
+            if "log" in s:
+                if not isinstance(s["log"], str) or not s["log"]:
+                    raise ValueError(f"server {name!r}: 'log' must be a file path")
+                logs[name] = os.path.expanduser(s["log"])
         if "max_parallel" in s:
             parallel[name] = int(s["max_parallel"])
-    return targets, parallel, cfg.get("allow_in_plans", [])
+    return targets, parallel, cfg.get("allow_in_plans", []), logs

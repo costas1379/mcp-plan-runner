@@ -28,6 +28,13 @@ Step kinds (each step is exactly one):
   for_each  {"for_each": "<expr giving a list>", "as": "item", "call": "server.tool",
              "args": {... "{{item.id}}" ...}, "parallel": 4, "max_items": 100}
             -> list of results, in the same order as the items
+            Several steps per item: use "do": {"start": "<id>", "steps": {...}} instead of call/args.
+            The sub-plan sees outer results and the loop variable; its step ids are new and local;
+            the item's result is its return (or last value). retry goes on its steps. Nest at most 2.
+            Inside do, next/goto reach only its own steps; ids must not reuse an outer id or the
+            loop variable. parallel and on_error apply per item; sub-steps count toward the limits.
+            {"for_each": "s.ids", "as": "c", "do": {"start": "f", "steps": {"f": {"call": "mail.search",
+             "args": {"q": "{{c}}"}, "next": "g"}, "g": {"call": "mail.get_thread", "args": {"id": "{{f[0].id}}"}}}}}
   paginate  {"paginate": "server.tool", "args": {...}, "cursor_in": "<arg name>",
              "cursor_out": "<expr on one page>", "collect": "<expr on one page>", "max_pages": 10}
             -> all collected items joined into one list
@@ -59,21 +66,24 @@ Example:
 
 
 def build_server(targets: dict[str, Any], allow_in_plans: list[str],
-                 limits: Limits | None = None, max_parallel: dict[str, int] | None = None) -> MCPServer:
+                 limits: Limits | None = None, max_parallel: dict[str, int] | None = None,
+                 logs: dict[str, str] | None = None) -> MCPServer:
     """`targets` maps a server name to anything `mcp.Client` accepts (URL, stdio params, server).
 
     `max_parallel` caps the calls in flight per server (default 4). Use 1 for servers
-    that are not safe for concurrent calls.
+    that are not safe for concurrent calls. `logs` maps a stdio server name to a file
+    that gets its stderr.
     """
     hub = Hub(allow_in_plans=allow_in_plans)
     lim = limits or Limits()
     max_parallel = max_parallel or {}
+    logs = logs or {}
 
     @asynccontextmanager
     async def lifespan(_: MCPServer) -> AsyncIterator[None]:
         async with AsyncExitStack() as stack:
             for name, target in targets.items():
-                await hub.connect(stack, name, target, max_parallel.get(name, 4))
+                await hub.connect(stack, name, target, max_parallel.get(name, 4), logs.get(name))
             yield
 
     mcp = MCPServer("plan-runner", lifespan=lifespan, instructions=(
@@ -130,8 +140,8 @@ def main() -> None:
     path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MCP_PLAN_RUNNER_CONFIG")
     if not path:
         sys.exit("usage: mcp-plan-runner <config.json>  (or set MCP_PLAN_RUNNER_CONFIG)")
-    targets, parallel, allow = load_config(path)
-    build_server(targets, allow, max_parallel=parallel).run("stdio")
+    targets, parallel, allow, logs = load_config(path)
+    build_server(targets, allow, max_parallel=parallel, logs=logs).run("stdio")
 
 
 if __name__ == "__main__":

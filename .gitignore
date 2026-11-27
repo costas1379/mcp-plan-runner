@@ -8,3 +8,4 @@ config.json
 *.local.json
 bench/results/
 bench/*.local.json
+logs/

@@ -106,3 +106,39 @@ async def test_max_parallel_per_server():
         out = (await c.call_tool("run_plan", {"plan": plan})).structured_content
     assert out["ok"] and out["result"] == [{"result": n} for n in range(1, 7)]
     assert state["peak"] == 2
+
+
+async def test_stdio_server_stderr_goes_to_log_file(tmp_path):
+    import json
+    import sys
+    from contextlib import AsyncExitStack
+    from pathlib import Path
+
+    from mcp_plan_runner.hub import Hub, load_config
+
+    log = tmp_path / "logs" / "echo.log"
+    script = Path(__file__).with_name("stderr_server.py")
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"servers": {"echo": {
+        "command": sys.executable, "args": [str(script)], "log": str(log)}}}))
+    targets, _, _, logs = load_config(str(cfg))
+    hub = Hub()
+    async with AsyncExitStack() as stack:
+        await hub.connect(stack, "echo", targets["echo"], log_path=logs["echo"])
+        assert "echo.echo" in hub.tools
+        assert await hub.call("echo.echo", {"text": "hi"}) == {"result": "hi"}
+    assert "stderr-server started" in log.read_text()
+    assert log.stat().st_mode & 0o777 == 0o600
+
+
+def test_log_must_be_a_string(tmp_path):
+    import json
+
+    import pytest
+
+    from mcp_plan_runner.hub import load_config
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"servers": {"echo": {"command": "x", "log": 5}}}))
+    with pytest.raises(ValueError, match="log"):
+        load_config(str(cfg))

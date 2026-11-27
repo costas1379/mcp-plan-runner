@@ -265,3 +265,161 @@ def test_plan_cannot_change_server_only_limits():
     lim = Limits().capped_by({"retry_base_s": 1e-9, "max_parallel": 1, "max_steps": 5, "max_calls": True})
     assert lim.retry_base_s == Limits().retry_base_s and lim.max_parallel == Limits().max_parallel
     assert lim.max_steps == 5 and lim.max_calls == Limits().max_calls
+
+
+# ---------------------------------------------------------------- sub-plans (for_each + do)
+
+def mail(log=None, fail=()):
+    async def call(tool, args):
+        if log is not None:
+            log.append((tool, args))
+        if tool == "mail.search":
+            if args["q"] in fail:
+                raise ToolError("search down")
+            return [{"id": f"{args['q']}-1"}, {"id": f"{args['q']}-2"}]
+        if tool == "mail.get_thread":
+            return {"id": args["id"], "subject": f"re {args['id']}", "tag": args.get("tag")}
+        raise AssertionError(tool)
+    return call
+
+
+def per_customer(sub_steps, start="f", **extra):
+    return {"start": "a", "input": {"tag": "T", "customers": ["ann", "bob"]}, "steps": {
+        "a": {"for_each": "input.customers", "as": "c", "do": {"start": start, "steps": sub_steps},
+              "parallel": 2, **extra}}}
+
+
+SEARCH_THEN_READ = {
+    "f": {"call": "mail.search", "args": {"q": "{{c}}"}, "next": "g"},
+    "g": {"call": "mail.get_thread", "args": {"id": "{{f[0].id}}", "tag": "{{input.tag}}"}, "next": "r"},
+    "r": {"return": "g.subject"}}
+
+
+async def test_sub_plan_runs_steps_per_item():
+    log = []
+    out = await run(per_customer(SEARCH_THEN_READ), mail(log))
+    assert out["ok"], out
+    assert out["result"] == ["re ann-1", "re bob-1"]
+    assert out["calls"] == 4
+    assert ("mail.get_thread", {"id": "ann-1", "tag": "T"}) in log
+    assert len(out["trace"]) == 1 and out["trace"][0]["step"] == "a"
+    assert out["trace"][0]["items"] == 2 and out["trace"][0]["calls"] == 4
+
+
+async def test_sub_plan_sees_outer_step_results():
+    plan = {"start": "o", "steps": {
+        "o": {"call": "mail.search", "args": {"q": "top"}, "next": "a"},
+        "a": {"for_each": "o", "as": "m", "do": {"start": "g", "steps": {
+            "g": {"call": "mail.get_thread", "args": {"id": "{{m.id}}", "tag": "{{o[0].id}}"}}}}}}}
+    out = await run(plan, mail())
+    assert out["ok"], out
+    assert [x["tag"] for x in out["result"]] == ["top-1", "top-1"]
+
+
+def test_sub_plan_id_clash_is_rejected():
+    for clash in ("a", "c"):  # an outer step id, the loop variable
+        steps = {clash: {"call": "mail.search", "args": {"q": "x"}}}
+        errs = validate(per_customer(steps, start=clash))
+        assert any("already used" in e for e in errs), (clash, errs)
+
+
+def test_sub_plan_depth_limit():
+    def nest(levels):
+        inner = {"x0": {"call": "mail.search", "args": {"q": "x"}}}
+        start = "x0"
+        for n in range(1, levels):
+            inner = {f"x{n}": {"for_each": "input.customers", "as": f"v{n}",
+                               "do": {"start": start, "steps": inner}}}
+            start = f"x{n}"
+        return per_customer(inner, start=start)
+    assert validate(nest(2)) == []
+    assert any("nest at most" in e for e in validate(nest(3)))
+
+
+def test_retry_with_do_is_rejected():
+    errs = validate(per_customer(SEARCH_THEN_READ, retry=2))
+    assert any("steps.a.retry" in e and "do" in e for e in errs), errs
+
+
+def test_tool_not_allowed_inside_sub_plan_is_rejected():
+    errs = validate(per_customer(SEARCH_THEN_READ),
+                    lambda t: "blocked" if t == "mail.get_thread" else None)
+    assert any("steps.a.do.steps.g" in e and "blocked" in e for e in errs), errs
+
+
+async def test_max_calls_counts_sub_plan_calls():
+    out = await run(per_customer(SEARCH_THEN_READ), mail(), Limits(max_calls=3))
+    assert not out["ok"] and "max_calls" in out["error"]
+    assert out["calls"] == 3
+
+
+async def test_sub_plan_on_error_skip_gives_error_per_item():
+    out = await run(per_customer(SEARCH_THEN_READ, on_error="skip"), mail(fail=("bob",)))
+    assert out["ok"], out
+    assert out["result"][0] == "re ann-1"
+    assert "search down" in out["result"][1]["error"]
+    assert out["trace"][0]["errors"] == 1
+    out = await run(per_customer(SEARCH_THEN_READ), mail(fail=("bob",)))
+    assert not out["ok"] and "search down" in out["error"]
+
+
+def test_goto_from_sub_plan_to_outer_step_is_rejected():
+    steps = {"f": {"call": "mail.search", "args": {"q": "{{c}}"}, "next": "a"}}
+    errs = validate(per_customer(steps))
+    assert any("steps.a.do.steps.f" in e and "'a' does not exist" in e for e in errs), errs
+
+
+async def test_sub_plan_stop_cancels_other_items():
+    log = []
+    plan = per_customer(SEARCH_THEN_READ)
+    plan["input"]["customers"] = ["ann", "bob", "cy"]
+    plan["steps"]["a"]["parallel"] = 1
+    out = await run(plan, mail(log, fail=("ann",)))
+    await asyncio.sleep(0.05)
+    assert not out["ok"] and "search down" in out["error"]
+    assert log == [("mail.search", {"q": "ann"})]
+
+
+async def test_sub_plan_retries_reach_the_for_each_entry():
+    plan = {"start": "a", "input": [1, 2], "steps": {"a": {"for_each": "input", "as": "i", "do": {
+        "start": "x", "steps": {"x": {"call": "x.y", "args": {"id": "{{i}}"}, "retry": 2}}}}}}
+    out = await run(plan, flaky({2: 2}), FAST)
+    assert out["ok"], out
+    assert out["trace"][0]["retries"] == 2 and len(out["trace"]) == 1
+
+
+async def test_sub_step_errors_are_counted_with_first_error():
+    steps = {"f": {"call": "mail.search", "args": {"q": "{{c}}"}, "on_error": "skip", "next": "r"},
+             "r": {"return": "f"}}
+    out = await run(per_customer(steps), mail(fail=("ann", "bob")))
+    assert out["ok"] and out["result"] == [None, None]
+    assert out["trace"][0]["errors"] == 2 and "search down" in out["trace"][0]["first_error"]
+
+
+async def test_plan_wide_item_budget_stops_nested_loops():
+    plan = {"start": "a", "input": list(range(5)), "steps": {"a": {
+        "for_each": "input", "as": "i", "do": {"start": "b", "steps": {"b": {
+            "for_each": "input", "as": "j", "call": "x.y", "args": {"id": "{{j}}"}}}}}}}
+    out = await run(plan, flaky({}), Limits(max_items=20))
+    assert not out["ok"] and "plan-wide" in out["error"]
+    out = await run(plan, flaky({}), Limits(max_items=30))
+    assert out["ok"], out
+
+
+async def test_shared_gate_caps_calls_across_nested_loops():
+    now = peak = 0
+
+    async def call(tool, args):
+        nonlocal now, peak
+        now += 1
+        peak = max(peak, now)
+        await asyncio.sleep(0.01)
+        now -= 1
+        return args
+
+    plan = {"start": "a", "input": list(range(4)), "steps": {"a": {
+        "for_each": "input", "as": "i", "parallel": 4, "do": {"start": "b", "steps": {"b": {
+            "for_each": "input", "as": "j", "parallel": 4, "call": "x.y", "args": {"id": "{{j}}"}}}}}}}
+    out = await run(plan, call, Limits(max_parallel=3))
+    assert out["ok"], out
+    assert peak == 3

@@ -37,6 +37,7 @@ Step kinds:
 
 - `call`: one tool call.
 - `for_each`: one tool call for each item of a list, optionally in parallel. Gives a list.
+  With `"do": {"start", "steps"}` instead of `call`, it runs a small sub-plan for each item (at most 2 levels deep).
 - `paginate`: calls a tool again with the cursor from the last page until there is no cursor. Gives one list.
 - `return`: ends the plan with a value.
 - `retry` (optional on `call`, `for_each` and `paginate`, 0 to 5): tries a failed tool call again after 1 s, 2 s, 4 s ... Each try counts as a call.
@@ -114,6 +115,8 @@ These are small samples on one mailbox; your numbers will differ.
   prefer exact tool names in `allow_in_plans` over wildcards.
 - Hard limits stop runaway plans: maximum steps, maximum tool calls (each loop item counts),
   a timeout, and a maximum result size. A plan may lower these limits, never raise them.
+  Sub-plan steps and calls count toward the same limits. The loop items of a whole run
+  (all levels) are capped, and so are the calls in flight across the run.
 - `max_parallel` per server caps calls in flight. Use `1` for servers that cannot handle
   parallel calls.
 
@@ -124,6 +127,9 @@ uv sync
 cp config.example.json config.json   # edit: your servers and allow list
 uv run mcp-plan-runner config.json
 ```
+
+For a stdio server, `"log": "logs/name.log"` appends its stderr to that file, so you can see why it failed.
+A relative path starts from the folder the proxy runs in; use an absolute path to be sure. The file is made private (mode 0600).
 
 Add it to an MCP client (stdio), for example Claude Code:
 
@@ -154,5 +160,5 @@ Each run is a real, paid model session.
 
 - Results are best when tools return structured output (`outputSchema`). For text results,
   the runner tries to parse JSON. Otherwise the step result is the text.
-- No nested sub-plans in `for_each`. Retries are opt-in per step (`retry`).
+- Retries are opt-in per step (`retry`).
 - Remote servers that need OAuth are not supported yet. Stdio servers and plain HTTP URLs work.
