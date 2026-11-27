@@ -75,10 +75,13 @@ got output schemas and `readOnlyHint`. A: 3 runs. B: 5 runs.
 
 A typical B run is now three turns: `list_tools`, one `run_plan`, then the answer
 (about 0.075 USD and 16 s). One of the five B runs took 11 turns and cost as much as A.
+Traces showed why: the mail server failed for some seconds under load and hid the error
+text, so the model re-planned by hand. After the server got visible errors, retries and
+a batched search, 6 of 6 B runs (3 at a time) took 3 turns: mean 0.076 USD and 14 s.
 With output schemas, the model writes the plan without a probe call.
 
 The message counts were the same in every pair. The answers were not always word for word
-the same: in one B run, the model copied an invoice number with one digit missing, and in
+the same: in one B run, the model copied an identifier with one digit missing, and in
 another it used the subject of the latest message instead of the first.
 **Round 3: a longer job.** Two mailboxes, up to 15 threads each, read every thread, then
 one table sorted by message count with a "waiting for reply" column (27 threads, about 30
