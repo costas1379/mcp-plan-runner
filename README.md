@@ -75,9 +75,11 @@ got output schemas and `readOnlyHint`. A: 3 runs. B: 5 runs.
 
 A typical B run is now three turns: `list_tools`, one `run_plan`, then the answer
 (about 0.075 USD and 16 s). One of the five B runs took 11 turns and cost as much as A.
-Traces showed why: the mail server failed for some seconds under load and hid the error
-text, so the model re-planned by hand. After the server got visible errors, retries and
-a batched search, 6 of 6 B runs (3 at a time) took 3 turns: mean 0.076 USD and 14 s.
+Traces showed what happened: the mail server's tools failed for some seconds and the
+server hid the error text, so the model re-planned by hand. The cause of those failures
+is not confirmed (they did not repeat on demand). The server now shows its errors,
+retries reads and batches its search; after that, 6 of 6 B runs (3 at a time) took
+3 turns: mean 0.076 USD and 14 s. Six clean runs do not prove the failures are gone.
 With output schemas, the model writes the plan without a probe call.
 
 The message counts were the same in every pair. The answers were not always word for word
@@ -96,7 +98,8 @@ transient errors. 3 runs each, made with `bench/bench.py`.
 | Time, median (s) | 51 | 30 | -41% |
 | New input tokens (median) | 143,260 | 17,562 | -88% |
 
-All six answers had the same 27 rows, the same message total and the same "waiting" count.
+All six answers had 27 rows with the same split by account, the same message total and the
+same "waiting" count (rows were not compared word for word).
 One A run cost 2.22 USD and took 142 s; B runs stayed between 0.103 and 0.118 USD.
 The saving grows with the number of steps: the direct version carries every thread it has
 read in its context, while the plan runner returns only the final table.
