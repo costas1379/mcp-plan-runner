@@ -73,7 +73,7 @@ async def test_write_tool_is_blocked_unless_allowed():
         out = (await c.call_tool("run_plan", {"plan": plan})).structured_content
         assert out["ok"] is False and "allow_in_plans" in str(out["problems"])
         r = await c.call_tool("call", {"tool": "mail.send", "args": {"to": "a@b.c"}})
-        assert r.is_error
+        assert r.is_error and "allow_in_plans" in r.content[0].text  # the reason reaches the model
     assert SENT == []
     async with Client(proxy(allow=["mail.send"])) as c:
         out = (await c.call_tool("run_plan", {"plan": plan})).structured_content
@@ -145,3 +145,19 @@ def test_log_must_be_a_string(tmp_path):
     cfg.write_text(json.dumps({"servers": {"echo": {"command": "x", "log": 5}}}))
     with pytest.raises(ValueError, match="log"):
         load_config(str(cfg))
+
+
+async def test_call_error_text_reaches_the_model(monkeypatch):
+    async with Client(proxy()) as c:
+        r = await c.call_tool("call", {"tool": "mail.get_thread", "args": {"id": "t11"}})
+        # the fake server's own SDK hides "gone"; the runner passes on what the server said
+        assert r.is_error and "Error executing tool get_thread" in r.content[0].text
+
+    from mcp_plan_runner import hub
+
+    async def broken(self, full_name, args):
+        raise ConnectionError("server closed the pipe")
+    monkeypatch.setattr(hub.Hub, "call", broken)
+    async with Client(proxy()) as c:
+        r = await c.call_tool("call", {"tool": "mail.get_thread", "args": {"id": "t1"}})
+        assert r.is_error and "ConnectionError: server closed the pipe" in r.content[0].text

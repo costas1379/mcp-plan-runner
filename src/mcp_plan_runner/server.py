@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError as McpToolError
 
 from .hub import Hub, load_config
 from .plan import Limits, ToolError, run
@@ -120,12 +121,15 @@ def build_server(targets: dict[str, Any], allow_in_plans: list[str],
 
         Use it to see the real shape of a tool's output before you write a plan.
         """
+        # The SDK hides the text of any other exception type, so the model would not see why the call failed.
         if why := hub.why_blocked(tool):
-            raise ValueError(f"tool {tool!r} {why}")
+            raise McpToolError(f"tool {tool!r} {why}")
         try:
             return await hub.call(tool, args or {})
         except ToolError as e:
-            raise ValueError(str(e)) from None
+            raise McpToolError(str(e)) from None
+        except Exception as e:  # e.g. a broken connection to the server
+            raise McpToolError(f"{type(e).__name__}: {str(e)[:300]}") from None
 
     @mcp.tool(description=RUN_PLAN_DOC)
     async def run_plan(plan: dict[str, Any]) -> dict[str, Any]:
