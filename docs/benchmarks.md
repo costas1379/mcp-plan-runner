@@ -79,3 +79,35 @@ used a `do` sub-plan; all six answers had the same totals.
 
 The saving is smaller here because the direct version needs few calls and the results are
 small. The plan runner pays off most when a job has many calls or large intermediate data.
+
+## Round 5: rerun on the final code
+
+On 2026-11-28, the short job (round 2) and the long job (round 3) ran again with the plan
+runner only, 3 runs each at the same time. The direct numbers do not depend on the runner,
+so they were not run again.
+
+| Median | Short job | Long job |
+| --- | --- | --- |
+| Model turns | 3 (was 3) | 5 (was 3) |
+| Cost (USD) | 0.092 (was 0.074) | 0.111 (was 0.105) |
+| Time (s) | 15.3 (was 14.7) | 72.5 (was 30) |
+
+Short job: the prompts and tool results were the same size as before. The higher cost came
+mainly from the prompt cache: the first turn found nothing in the cache, so the whole prompt
+was written to it. The prompt is also about 540 tokens longer, because the `run_plan`
+description now covers `do` sub-plans and `retry`.
+
+Long job: in every run, Gmail rejected 2 to 4 `get_thread` calls on one of the two accounts
+with error 403 "Quota exceeded ... Units per minute per user". The retries (1 s, 2 s, 4 s)
+were too short for a per-minute quota. The plans used `on_error: skip`, so they finished
+and reported the skipped threads. The model then read the missing threads in a second plan;
+in one run, it also waited 60 s first (`wait_s`). This explains the extra turns and most of
+the extra time: model time was 20 to 25 s in each run, and the rest was tool time.
+All three answers had 27 rows with the same split by account, message total and "waiting"
+count (rows were not compared word for word). The long job still cost 83% less than the direct median
+(0.649 USD).
+
+Why that account reached its quota is not known. The benchmark itself made only a few
+hundred quota units of calls per minute, so other use of the same account may share the
+quota. The cause of the round 2 outlier is still not confirmed, but a quota error of this
+kind would give the same pattern.

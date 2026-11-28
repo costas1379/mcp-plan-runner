@@ -14,6 +14,8 @@ It works with any MCP server. The servers need no changes.
 On a mail job with about 30 tool calls (read 27 threads in two mailboxes, then build one
 table), Claude Code with the plan runner needed **3 turns instead of 31** and cost
 **84% less** (median 0.105 USD instead of 0.649), with the same answer totals.
+A rerun on the final code cost about the same (median 0.111 USD), but took 5 turns: Gmail's
+per-minute quota rejected some reads, and the model read them again in a second plan.
 On small jobs the saving is smaller. Details and all rounds: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quick start
