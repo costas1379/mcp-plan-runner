@@ -58,11 +58,16 @@ claude mcp add plan-runner -- uv run --directory /abs/path/to/mcp-plan-runner mc
 
 | Tool | Purpose |
 | --- | --- |
-| `list_tools(query, server)` | Find tools. With a query, it returns the input and output schemas. |
+| `list_tools(query, server)` | Find tools. With a query, it returns the best matches (at most 15) with input and output schemas. Without a query and with more than 60 tools, it returns only the names, grouped by server. |
 | `call(tool, args)` | Call one tool and return its result as JSON. Use it to see an output shape. |
 | `run_plan(plan)` | Validate and run a plan. Returns `ok`, `result`, `calls` and a short `trace`. |
 
 Tool names are `server.tool`, for example `mail.search`.
+
+The client sees only these three tools, however many tools the servers behind the proxy
+have. The model finds the tools it needs with `list_tools` and a query, so the schemas of
+hundreds of tools never go into its context. Above 60 tools, a list without a query
+gives only the names.
 
 ## A plan
 
@@ -135,7 +140,8 @@ uv run pytest
 
 - Results are best when tools return structured output (`outputSchema`). For text results,
   the runner tries to parse JSON. Otherwise the step result is the text, and a plan cannot
-  filter inside it.
+  filter inside it. [docs/server-guide.md](docs/server-guide.md) lists what a server can add
+  to work well in plans, with examples and a text to send to a server's maintainer.
 - Remote servers that need OAuth are not supported yet. Stdio servers and plain HTTP URLs work.
 
 ## License

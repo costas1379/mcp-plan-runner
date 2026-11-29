@@ -161,3 +161,23 @@ async def test_call_error_text_reaches_the_model(monkeypatch):
     async with Client(proxy()) as c:
         r = await c.call_tool("call", {"tool": "mail.get_thread", "args": {"id": "t1"}})
         assert r.is_error and "ConnectionError: server closed the pipe" in r.content[0].text
+
+
+async def test_list_tools_with_many_tools():
+    s = MCPServer("big")
+    for i in range(70):
+        s.add_tool(lambda: "x", name=f"tool_{i}", description=f"Does job {i}.", annotations=RO)
+    s.add_tool(lambda: "x", name="export_invoice_pdf", description="Export one invoice as a PDF file.")
+    async with Client(build_server({"big": s, "mail": fake_mail()}, [])) as c:
+        rows = (await c.call_tool("list_tools", {})).structured_content["result"]
+        assert {r["server"] for r in rows} == {"big", "mail"}  # names only, grouped by server
+        assert "export_invoice_pdf" in next(r["tools"] for r in rows if r["server"] == "big")
+        # no tool has every word: the best partial match comes first, with its schema
+        rows = (await c.call_tool("list_tools", {"query": "invoice pdf download"})).structured_content["result"]
+        assert rows[0]["name"] == "big.export_invoice_pdf" and "input_schema" in rows[0]
+        assert rows[0]["matched"] == "2 of 3 words"
+        rows = (await c.call_tool("list_tools", {"query": "job"})).structured_content["result"]
+        assert len(rows) == 16 and "matched" not in rows[0]  # 15 tools, then a note
+        assert rows[-1] == {"note": "55 more tools match; use more words to narrow the search"}
+        rows = (await c.call_tool("list_tools", {"server": "mail"})).structured_content["result"]
+        assert len(rows) == 3 and "description" in rows[0]  # one server: under the cap, full list

@@ -66,6 +66,10 @@ Example:
 """
 
 
+MAX_LISTED = 60  # above this, list_tools without a query gives only names, grouped by server
+MAX_FOUND = 15  # tools with full schemas per query
+
+
 def build_server(targets: dict[str, Any], allow_in_plans: list[str],
                  limits: Limits | None = None, max_parallel: dict[str, int] | None = None,
                  logs: dict[str, str] | None = None) -> MCPServer:
@@ -94,25 +98,45 @@ def build_server(targets: dict[str, Any], allow_in_plans: list[str],
     def list_tools(query: str = "", server: str = "") -> list[dict[str, Any]]:
         """Find tools on the connected servers.
 
-        No query: every tool name with a one-line description.
-        With a query (words, all must match name or description): full input and output schemas.
+        No query: every tool name with a one-line description. When there are many tools,
+        only the names, grouped by server: then search with a query.
+        With a query (words): the tools that match all words in name or description, or else
+        the best partial matches, with full input and output schemas (at most 15).
         'plan_ok' says whether the tool may run inside run_plan and call.
         """
         words = query.lower().split()
-        out = []
-        for full, t in hub.tools.items():
-            if server and not full.startswith(server + "."):
-                continue
-            text = f"{full} {t.description or ''}".lower()
-            if not all(w in text for w in words):
-                continue
-            row: dict[str, Any] = {"name": full, "plan_ok": hub.why_blocked(full) is None}
-            if words:
-                row |= {"description": t.description, "input_schema": t.input_schema,
-                        "output_schema": t.output_schema}
-            else:
-                row["description"] = (t.description or "").strip().split("\n")[0][:160]
+        tools = {full: t for full, t in hub.tools.items() if not server or full.startswith(server + ".")}
+        if not words and len(tools) > MAX_LISTED:
+            groups: dict[str, list[str]] = {}
+            for full in tools:
+                srv, name = full.split(".", 1)
+                groups.setdefault(srv, []).append(name)
+            return [{"server": s, "tools": names} for s, names in groups.items()]
+        if not words:
+            return [{"name": full, "plan_ok": hub.why_blocked(full) is None,
+                     "description": (t.description or "").strip().split("\n")[0][:160]}
+                    for full, t in tools.items()]
+
+        def score(full: str) -> tuple[int, int]:  # (words found, of those in the name)
+            text = f"{full} {tools[full].description or ''}".lower()
+            return sum(w in text for w in words), sum(w in full.lower() for w in words)
+
+        scores = {full: score(full) for full in tools}
+        best = [f for f in tools if scores[f][0] == len(words)]
+        if not best:  # no tool matches every word: the best partial matches
+            best = [f for f in tools if scores[f][0]]
+        best.sort(key=lambda f: (-scores[f][0], -scores[f][1]))
+        out: list[dict[str, Any]] = []
+        for full in best[:MAX_FOUND]:
+            t = tools[full]
+            row: dict[str, Any] = {"name": full, "plan_ok": hub.why_blocked(full) is None,
+                                   "description": t.description, "input_schema": t.input_schema,
+                                   "output_schema": t.output_schema}
+            if scores[full][0] < len(words):
+                row["matched"] = f"{scores[full][0]} of {len(words)} words"
             out.append(row)
+        if len(best) > MAX_FOUND:
+            out.append({"note": f"{len(best) - MAX_FOUND} more tools match; use more words to narrow the search"})
         return out
 
     @mcp.tool()
