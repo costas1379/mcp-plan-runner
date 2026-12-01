@@ -181,3 +181,29 @@ async def test_list_tools_with_many_tools():
         assert rows[-1] == {"note": "55 more tools match; use more words to narrow the search"}
         rows = (await c.call_tool("list_tools", {"server": "mail"})).structured_content["result"]
         assert len(rows) == 3 and "description" in rows[0]  # one server: under the cap, full list
+
+
+async def test_call_has_the_run_plan_time_and_size_limits():
+    import asyncio
+
+    from mcp_plan_runner.plan import Limits
+
+    s = MCPServer("big")
+
+    @s.tool(annotations=RO)
+    def huge() -> dict:
+        """A big result."""
+        return {"text": "x" * 5000}
+
+    @s.tool(annotations=RO)
+    async def slow() -> dict:
+        """Never answers in time."""
+        await asyncio.sleep(5)
+        return {}
+
+    lim = Limits(timeout_s=0.2, max_result_chars=1000)
+    async with Client(build_server({"big": s}, [], limits=lim)) as c:
+        r = await c.call_tool("call", {"tool": "big.huge"})
+        assert not r.is_error and "cut to 1000" in r.content[0].text
+        r = await c.call_tool("call", {"tool": "big.slow"})
+        assert r.is_error and "no result after 0.2 s" in r.content[0].text

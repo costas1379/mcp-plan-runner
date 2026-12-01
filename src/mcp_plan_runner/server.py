@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
@@ -13,7 +14,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError as McpToolError
 
 from .hub import Hub, load_config
-from .plan import Limits, ToolError, run
+from .plan import Limits, ToolError, _cap, run
 
 RUN_PLAN_DOC = """\
 Run a multi-step plan of tool calls in ONE call and get back only the final value.
@@ -68,6 +69,7 @@ Example:
 
 MAX_LISTED = 60  # above this, list_tools without a query gives only names, grouped by server
 MAX_FOUND = 15  # tools with full schemas per query
+MAX_ERROR_CHARS = 1000  # a tool's own error text, as the model sees it
 
 
 def build_server(targets: dict[str, Any], allow_in_plans: list[str],
@@ -144,16 +146,23 @@ def build_server(targets: dict[str, Any], allow_in_plans: list[str],
         """Call one tool ('server.tool') and return its result as JSON data.
 
         Use it to see the real shape of a tool's output before you write a plan.
+        The same timeout and result size limit as run_plan apply.
         """
         # The SDK hides the text of any other exception type, so the model would not see why the call failed.
         if why := hub.why_blocked(tool):
             raise McpToolError(f"tool {tool!r} {why}")
         try:
-            return await hub.call(tool, args or {})
+            value = await asyncio.wait_for(hub.call(tool, args or {}), lim.timeout_s)
         except ToolError as e:
-            raise McpToolError(str(e)) from None
+            raise McpToolError(str(e)[:MAX_ERROR_CHARS]) from None
+        except TimeoutError:
+            raise McpToolError(f"no result after {lim.timeout_s:g} s") from None
         except Exception as e:  # e.g. a broken connection to the server
             raise McpToolError(f"{type(e).__name__}: {str(e)[:300]}") from None
+        out = _cap({"result": value}, lim.max_result_chars)
+        if "error" in out:
+            raise McpToolError(out["error"])
+        return out if "truncated" in out else value
 
     @mcp.tool(description=RUN_PLAN_DOC)
     async def run_plan(plan: dict[str, Any]) -> dict[str, Any]:
