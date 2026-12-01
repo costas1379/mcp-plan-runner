@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.costas1379/mcp-plan-runner",
+  "title": "MCP Plan Runner",
+  "description": "Run a whole plan of tool calls across any MCP servers in one call.",
+  "repository": {
+    "url": "https://github.com/costas1379/mcp-plan-runner",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "mcp-plan-runner",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "valueHint": "config.json",
+          "format": "filepath",
+          "description": "Path to the config file that lists the MCP servers to put behind the runner",
+          "isRequired": true
+        }
+      ]
+    }
+  ]
+}

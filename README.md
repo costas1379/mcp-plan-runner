@@ -1,5 +1,7 @@
 # mcp-plan-runner
 
+<!-- mcp-name: io.github.costas1379/mcp-plan-runner -->
+
 An MCP proxy that lets a model run a whole **plan** of tool calls in one call.
 
 A normal agent calls one tool, reads the result, decides, and calls the next tool.

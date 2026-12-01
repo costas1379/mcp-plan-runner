@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- Listed in the official MCP Registry as `io.github.costas1379/mcp-plan-runner`: `server.json` and the ownership marker in the README. No code changes.
+
 ## 0.1.0 (2026-12-01)
 
 First version.
