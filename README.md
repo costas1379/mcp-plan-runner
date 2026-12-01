@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.costas1379/mcp-plan-runner -->
 
+[![costas1379/mcp-plan-runner MCP server](https://glama.ai/mcp/servers/costas1379/mcp-plan-runner/badges/score.svg)](https://glama.ai/mcp/servers/costas1379/mcp-plan-runner)
+
 An MCP proxy that lets a model run a whole **plan** of tool calls in one call.
 
 A normal agent calls one tool, reads the result, decides, and calls the next tool.
@@ -19,6 +21,12 @@ table), Claude Code with the plan runner needed **3 turns instead of 31** and co
 A rerun on the final code cost about the same (median 0.111 USD), but took 5 turns: Gmail's
 per-minute quota rejected some reads, and the model read them again in a second plan.
 On small jobs the saving is smaller. Details and all rounds: [docs/benchmarks.md](docs/benchmarks.md).
+
+## Try it on Glama
+
+The [Glama listing](https://glama.ai/mcp/servers/costas1379/mcp-plan-runner) shows the server's
+tools and its quality score, and you can test it online with the
+[MCP Inspector](https://glama.ai/mcp/inspector) before you install it.
 
 ## Quick start
 
