@@ -9,3 +9,6 @@ config.json
 bench/results/
 bench/*.local.json
 logs/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
