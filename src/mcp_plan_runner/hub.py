@@ -17,6 +17,7 @@ from mcp.client.stdio import stdio_client
 from mcp_types import CallToolResult, TextContent, Tool
 
 from .plan import ToolError
+from .schemas import SchemaCache, default_path
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ class Hub:
     clients: dict[str, Client] = field(default_factory=dict)
     tools: dict[str, Tool] = field(default_factory=dict)  # "server.tool" -> Tool
     gates: dict[str, asyncio.Semaphore] = field(default_factory=dict)  # calls in flight per server
+    schemas: SchemaCache | None = None  # learns output shapes of tools without an output schema
 
     async def connect(self, stack: AsyncExitStack, name: str, target: Any, max_parallel: int = 4,
                       log_path: str | None = None) -> None:
@@ -71,10 +73,25 @@ class Hub:
         async with self.gates[server]:
             result = await self.clients[server].call_tool(tool, args)
         try:
-            return normalize(result)
+            value = normalize(result)
         except ToolError as e:
             log.warning("%s error: %s", full_name, str(e)[:300])
             raise
+        t = self.tools[full_name]
+        if self.schemas is not None and t.output_schema is None:
+            try:
+                self.schemas.observe(full_name, t.input_schema, value)
+            except Exception as e:  # learning must never turn a good result into an error
+                log.warning("could not learn the output schema of %s: %s", full_name, e)
+        return value
+
+    def output_schema(self, full_name: str) -> tuple[dict[str, Any] | None, bool]:
+        """(schema, learned): the declared output schema, or else the one learned from results."""
+        t = self.tools[full_name]
+        if t.output_schema is not None:
+            return t.output_schema, False
+        learned = self.schemas.get(full_name, t.input_schema) if self.schemas else None
+        return learned, learned is not None
 
 
 @asynccontextmanager
@@ -109,11 +126,11 @@ def _maybe_json(text: str) -> Any:
         return text
 
 
-def load_config(path: str) -> tuple[dict[str, Any], dict[str, int], list[str], dict[str, str]]:
+def load_config(path: str) -> tuple[dict[str, Any], dict[str, int], list[str], dict[str, str], str | None]:
     """Read the config file.
 
     Returns (server name -> Client target, server name -> max_parallel, allow_in_plans,
-    server name -> stderr log path).
+    server name -> stderr log path, schema cache path or None when learning is off).
     """
     with open(path) as f:
         cfg = json.load(f)
@@ -136,4 +153,13 @@ def load_config(path: str) -> tuple[dict[str, Any], dict[str, int], list[str], d
                 logs[name] = os.path.expanduser(s["log"])
         if "max_parallel" in s:
             parallel[name] = int(s["max_parallel"])
-    return targets, parallel, cfg.get("allow_in_plans", []), logs
+    cache = cfg.get("schema_cache", True)
+    if cache is True:
+        cache_path: str | None = default_path()
+    elif cache is False:
+        cache_path = None
+    elif isinstance(cache, str) and cache:
+        cache_path = os.path.expanduser(cache)
+    else:
+        raise ValueError("'schema_cache' must be true, false or a file path")
+    return targets, parallel, cfg.get("allow_in_plans", []), logs, cache_path

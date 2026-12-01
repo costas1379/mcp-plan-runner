@@ -80,7 +80,8 @@ Errors: return `{ isError: true, content: [{ type: "text", text: "403 quota exce
 Put your server in the runner's `config.json`, connect the runner to a client, and call
 `list_tools` with a query, for example `list_tools(query="search")`. It shows each tool's
 `output_schema` and `plan_ok`. A `null` schema or `plan_ok: false` on a read tool means
-that item 1 or 2 of the checklist is missing.
+that item 1 or 2 of the checklist is missing. (With `"output_schema_learned": true`, the
+runner learned the schema from earlier results; the server still declares none.)
 
 ## Text for an issue or pull request
 

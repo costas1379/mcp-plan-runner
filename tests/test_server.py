@@ -124,7 +124,7 @@ async def test_stdio_server_stderr_goes_to_log_file(tmp_path):
     cfg = tmp_path / "config.json"
     cfg.write_text(json.dumps({"servers": {"echo": {
         "command": sys.executable, "args": [str(script)], "log": str(log)}}}))
-    targets, _, _, logs = load_config(str(cfg))
+    targets, _, _, logs, _ = load_config(str(cfg))
     hub = Hub()
     async with AsyncExitStack() as stack:
         await hub.connect(stack, "echo", targets["echo"], log_path=logs["echo"])

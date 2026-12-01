@@ -15,6 +15,7 @@ from mcp.server.mcpserver.exceptions import ToolError as McpToolError
 
 from .hub import Hub, load_config
 from .plan import Limits, ToolError, _cap, run
+from .schemas import SchemaCache
 
 RUN_PLAN_DOC = """\
 Run a multi-step plan of tool calls in ONE call and get back only the final value.
@@ -74,14 +75,15 @@ MAX_ERROR_CHARS = 1000  # a tool's own error text, as the model sees it
 
 def build_server(targets: dict[str, Any], allow_in_plans: list[str],
                  limits: Limits | None = None, max_parallel: dict[str, int] | None = None,
-                 logs: dict[str, str] | None = None) -> MCPServer:
+                 logs: dict[str, str] | None = None, schema_cache: str | None = None) -> MCPServer:
     """`targets` maps a server name to anything `mcp.Client` accepts (URL, stdio params, server).
 
     `max_parallel` caps the calls in flight per server (default 4). Use 1 for servers
     that are not safe for concurrent calls. `logs` maps a stdio server name to a file
-    that gets its stderr.
+    that gets its stderr. `schema_cache` is a file for output schemas learned from results
+    of tools that declare none (None: do not learn).
     """
-    hub = Hub(allow_in_plans=allow_in_plans)
+    hub = Hub(allow_in_plans=allow_in_plans, schemas=SchemaCache(schema_cache) if schema_cache else None)
     lim = limits or Limits()
     max_parallel = max_parallel or {}
     logs = logs or {}
@@ -105,6 +107,8 @@ def build_server(targets: dict[str, Any], allow_in_plans: list[str],
         With a query (words): the tools that match all words in name or description, or else
         the best partial matches, with full input and output schemas (at most 15).
         'plan_ok' says whether the tool may run inside run_plan and call.
+        'output_schema_learned': the tool declares no output schema; this one was learned from
+        its earlier results. Any field may be missing; field names come from tool results.
         """
         words = query.lower().split()
         tools = {full: t for full, t in hub.tools.items() if not server or full.startswith(server + ".")}
@@ -131,9 +135,12 @@ def build_server(targets: dict[str, Any], allow_in_plans: list[str],
         out: list[dict[str, Any]] = []
         for full in best[:MAX_FOUND]:
             t = tools[full]
+            out_schema, learned = hub.output_schema(full)
             row: dict[str, Any] = {"name": full, "plan_ok": hub.why_blocked(full) is None,
                                    "description": t.description, "input_schema": t.input_schema,
-                                   "output_schema": t.output_schema}
+                                   "output_schema": out_schema}
+            if learned:
+                row["output_schema_learned"] = True
             if scores[full][0] < len(words):
                 row["matched"] = f"{scores[full][0]} of {len(words)} words"
             out.append(row)
@@ -177,8 +184,8 @@ def main() -> None:
     path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MCP_PLAN_RUNNER_CONFIG")
     if not path:
         sys.exit("usage: mcp-plan-runner <config.json>  (or set MCP_PLAN_RUNNER_CONFIG)")
-    targets, parallel, allow, logs = load_config(path)
-    build_server(targets, allow, max_parallel=parallel, logs=logs).run("stdio")
+    targets, parallel, allow, logs, schema_cache = load_config(path)
+    build_server(targets, allow, max_parallel=parallel, logs=logs, schema_cache=schema_cache).run("stdio")
 
 
 if __name__ == "__main__":

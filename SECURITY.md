@@ -27,8 +27,15 @@ Examples of problems we want to hear about:
 - a plan that goes past the limits (steps, calls, loop items, time, result size) or makes the
   runner crash or hang;
 - a tool result or tool description that makes the runner do something the plan did not ask for;
-- values from tool results that end up in the learned schema cache.
+- values from tool results, or keys seen in fewer than 3 results, that end up in plain text
+  in the learned schema cache.
 
 Out of scope: problems in the MCP servers you connect. `readOnlyHint` is the server's own
 claim, so a server that marks a write tool as read-only is a problem of that server.
 Connect only servers you trust.
+
+Known limits: a learned schema takes its field names from tool results. A source that puts
+the same short key in 3 different results can get it into the schema that the model reads.
+Stable names that a tool uses as keys in every result (users, categories) are stored like
+field names. This is
+documented in the README; `"schema_cache": false` turns learning off.

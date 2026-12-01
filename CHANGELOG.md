@@ -12,4 +12,7 @@ First version.
   limits for steps, calls, loop items, calls in flight, time and result size.
 - Per-step `retry` with backoff and `on_error` (`stop` or `skip`).
 - Per-server `max_parallel` and stderr `log` file.
+- Learned output schemas: for tools without an `outputSchema`, the runner learns the JSON types
+  and the field names that were in at least 3 results (never values), keeps them in a local
+  cache and shows them in `list_tools`. Config `schema_cache` (`true`, a path or `false`).
 - `bench/bench.py` to compare a task with and without the proxy in headless Claude Code.

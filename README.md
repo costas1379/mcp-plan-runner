@@ -52,7 +52,8 @@ uv run mcp-plan-runner config.json   # runs the proxy on stdio
              "cwd": "/path", "max_parallel": 1, "log": "/path/logs/mail.log"},
     "docs": {"url": "https://example.com/mcp"}
   },
-  "allow_in_plans": ["mail.search", "mail.get_thread"]
+  "allow_in_plans": ["mail.search", "mail.get_thread"],
+  "schema_cache": true
 }
 ```
 
@@ -62,6 +63,7 @@ uv run mcp-plan-runner config.json   # runs the proxy on stdio
 | `max_parallel` | Calls in flight to this server (default 4). Use `1` for servers that cannot handle parallel calls. |
 | `log` | Stdio only: append the server's stderr to this file (mode 0600). A relative path starts from the folder the proxy runs in. |
 | `allow_in_plans` | Tools (exact names or `fnmatch` patterns) that may run in a plan although they are not marked read-only. |
+| `schema_cache` | `true` (default): learn output schemas, see [Learned output schemas](#learned-output-schemas). A file path: keep them in that file. `false`: do not learn. |
 
 ## Tools
 
@@ -77,6 +79,45 @@ The client sees only these three tools, however many tools the servers behind th
 have. The model finds the tools it needs with `list_tools` and a query, so the schemas of
 hundreds of tools never go into its context. Above 60 tools, a list without a query
 gives only the names.
+
+## Learned output schemas
+
+A model writes a plan in one go only when it knows the shape of each tool's result.
+Many MCP servers do not declare an `outputSchema`, so the model must first make a probe
+`call` to see the shape. To avoid that probe on later runs, the runner learns the shape:
+
+- Each time a tool without an output schema returns a result (from `call` or inside a plan),
+  the runner reads the JSON types and keys of the result and adds them to what it saw before.
+- A key becomes a field name only after it was in 3 different results. A result that is the
+  same as a recent one does not count again. Real field names (`id`, `subject`,
+  `next_page_token`) repeat in every result. Most data used as keys (names, ids) does not,
+  so it is not stored.
+- `list_tools` with a query shows the learned schema as `output_schema`, with
+  `"output_schema_learned": true`. Any field in it may be missing in a result. A schema that
+  the server declares always wins.
+- The schemas are kept in `~/.cache/mcp-plan-runner/schemas.json` (or under `$XDG_CACHE_HOME`),
+  file mode 0600 in a 0700 folder, so the next session starts with them. When a tool's input
+  schema changes, its learned schema is dropped. To start again, delete the file.
+
+What the cache file holds:
+
+- JSON types and field names that were in at least 3 results. Never values.
+- For a key seen fewer times: a hash of it and a count. The hash hides the key from someone
+  who reads the file, but not from someone who guesses it.
+- An object is stored as a map, with no key names at all, when a key does not look like a
+  field name (emails, dates, ids with two or more digits, keys longer than 32 characters or
+  with more than three `_` or `-`), when three or more keys hold objects of the same shape,
+  or when more than 50 different keys never repeat.
+- Stable names that a tool uses as keys in every result, for example
+  `{"Alice": 3, "Bob": 5}` for the same users each time, look like field names. They are
+  stored after 3 different results.
+
+Field names come from tool results, which can contain untrusted text (a web page, an email).
+A source that puts the same short key in 3 different results can get it into a learned schema,
+and the model reads it there. If your servers return text from untrusted sources and that
+matters to you, turn learning off.
+
+To turn learning off, set `"schema_cache": false` in the config.
 
 ## A plan
 
@@ -151,7 +192,7 @@ uv run pytest
 
 - Results are best when tools return structured output (`outputSchema`). For text results,
   the runner tries to parse JSON. Otherwise the step result is the text, and a plan cannot
-  filter inside it. [docs/server-guide.md](docs/server-guide.md) lists what a server can add
+  filter inside it. A learned schema cannot help with plain text. [docs/server-guide.md](docs/server-guide.md) lists what a server can add
   to work well in plans, with examples and a text to send to a server's maintainer.
 - Remote servers that need OAuth are not supported yet. Stdio servers and plain HTTP URLs work.
 
