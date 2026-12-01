@@ -20,18 +20,27 @@ On small jobs the saving is smaller. Details and all rounds: [docs/benchmarks.md
 
 ## Quick start
 
+You need [uv](https://docs.astral.sh/uv/). `uvx` downloads and runs the package from PyPI.
+
+1. Write a config file, for example `~/.config/mcp-plan-runner/config.json`, with your servers
+   (see [Configuration](#configuration) and [config.example.json](config.example.json)).
+2. Add the runner to an MCP client, for example Claude Code:
+
+```bash
+claude mcp add plan-runner -- uvx mcp-plan-runner /abs/path/to/config.json
+```
+
+Other clients: the command is `uvx` and the arguments are `mcp-plan-runner /abs/path/to/config.json`.
+The runner talks MCP over stdio. `pipx run mcp-plan-runner config.json` works too.
+
+From source:
+
 ```bash
 git clone https://github.com/costas1379/mcp-plan-runner
 cd mcp-plan-runner
 uv sync
 cp config.example.json config.json   # edit: your servers and allow list
 uv run mcp-plan-runner config.json   # runs the proxy on stdio
-```
-
-Add it to an MCP client, for example Claude Code:
-
-```bash
-claude mcp add plan-runner -- uv run --directory /abs/path/to/mcp-plan-runner mcp-plan-runner /abs/path/to/config.json
 ```
 
 ## Configuration
@@ -109,6 +118,8 @@ The full grammar is in the `run_plan` tool description, which the model reads.
   a timeout, and a maximum result size. A plan may lower these limits, never raise them.
   Sub-plan steps and calls count toward the same limits. The loop items of a whole run
   (all levels) are capped, and so are the calls in flight across the run.
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
 
 ## How it compares to code mode
 
