@@ -3,6 +3,7 @@
 <!-- mcp-name: io.github.costas1379/mcp-plan-runner -->
 
 [![costas1379/mcp-plan-runner MCP server](https://glama.ai/mcp/servers/costas1379/mcp-plan-runner/badges/score.svg)](https://glama.ai/mcp/servers/costas1379/mcp-plan-runner)
+[![MCP Plan Runner MCP server](https://mcprush.com/badge/mcp-plan-runner/compact.svg)](https://mcprush.com/to/mcp-plan-runner?ref=badge)
 
 An MCP proxy that lets a model run a whole **plan** of tool calls in one call.
 
